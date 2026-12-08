@@ -373,15 +373,14 @@ final class FloatingShotWindowController: NSWindowController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self else {
                     return
                 }
 
                 self.state.isVisible = false
                 self.persistState()
-                self.removeScrollMonitor()
-                self.removeWindowObservers()
+                self.invalidate()
             }
         }
 
@@ -405,6 +404,11 @@ final class FloatingShotWindowController: NSWindowController {
             self.adjustOpacity(by: event.scrollingDeltaY * -0.01)
             return event
         }
+    }
+
+    func invalidate() {
+        removeScrollMonitor()
+        removeWindowObservers()
     }
 
     private func removeScrollMonitor() {

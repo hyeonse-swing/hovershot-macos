@@ -96,6 +96,7 @@ public final class FloatingWindowCoordinator {
             return
         }
 
+        controller.invalidate()
         controller.window?.close()
     }
 
