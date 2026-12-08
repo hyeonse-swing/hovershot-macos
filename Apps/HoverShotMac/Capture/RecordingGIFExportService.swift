@@ -44,6 +44,12 @@ public final class RecordingGIFExportService {
     }
 
     public func exportGIF(from sourceURL: URL, to destinationURL: URL) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            try await Self.renderGIF(from: sourceURL, to: destinationURL)
+        }.value
+    }
+
+    private nonisolated static func renderGIF(from sourceURL: URL, to destinationURL: URL) async throws {
         let asset = AVURLAsset(url: sourceURL)
         let duration = try await asset.load(.duration)
         let durationSeconds = duration.seconds
@@ -52,7 +58,7 @@ public final class RecordingGIFExportService {
             throw RecordingGIFExportError.invalidDuration
         }
 
-        let frameDelays = Self.recommendedFrameDelays(for: durationSeconds)
+        let frameDelays = recommendedFrameDelays(for: durationSeconds)
         let frameCount = frameDelays.count
         let epsilon = min(durationSeconds / Double(frameCount) * 0.5, 0.03)
 
@@ -79,6 +85,7 @@ public final class RecordingGIFExportService {
         CGImageDestinationSetProperties(destination, fileProperties)
 
         for index in 0..<frameCount {
+            try Task.checkCancellation()
             let second = min(Double(index) * durationSeconds / Double(frameCount), max(durationSeconds - epsilon, 0))
             let time = CMTime(seconds: second, preferredTimescale: 600)
 

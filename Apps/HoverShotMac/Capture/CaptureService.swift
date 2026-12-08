@@ -178,6 +178,10 @@ public final class CaptureService {
     public func recaptureLastArea(
         completion: @escaping (Result<Shot, Error>) -> Void
     ) {
+        guard canStartCaptureFlow(completion: completion) else {
+            return
+        }
+
         guard let area = captureAreaStore.load() else {
             completion(.failure(CaptureError.noPreviousSelection))
             return

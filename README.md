@@ -11,40 +11,32 @@ It is a floating screenshot and recording workflow tool for:
 - record an area or a window
 - trim recordings and export GIFs
 
-## Current State
+## Requirements
 
-The project is usable on macOS today.
+- **macOS 14 (Sonoma)+** for area/window/timed screenshots, floating shots, annotations, and OCR search
+- **macOS 15 (Sequoia)+** required for built-in screen recording (`SCRecordingOutput`), trimming, and GIF export
 
-Implemented highlights:
-- area capture
-- window capture
-- timed capture
-- floating shots with opacity, visibility mode, click-through, resize, fit-to-screen, and reset-size
-- shots browser with OCR, metadata editing, batch delete, and export actions
-- annotation tools: highlight, redaction, arrow, step, text
-- area and window recording
-- recording browser with trim and GIF export
-- configurable global shortcuts from `Settings...`
+## Download
 
-## 0.2.0 usability improvements
+Download the latest packaged `.zip` from [GitHub Releases](https://github.com/hyeonse-swing/hovershot-macos/releases/latest).
+
+## Features
+
+- Area, window, and timed capture (with recapture last area)
+- Floating shots with opacity, visibility mode, click-through, resize, fit-to-screen, and reset-size
+- Shots browser with OCR, metadata editing, batch delete, and export actions
+- Annotation tools: highlight, redaction, arrow, step, text
+- Area and window recording (macOS 15+)
+- Recordings browser with trim and GIF export
+- Configurable global shortcuts from `Settings...`
+
+## 0.2.x usability improvements
 
 - Search counts, clear-filter recovery, and helpful empty states
 - Scrollable details at smaller window sizes and easier-to-reach shot actions
 - Unsaved metadata preserved when switching items, searching, and refreshing
 - Save confirmation on window close and app quit; failed annotation saves retain edits
 - Shortcut capture stays inside Settings, with assignment feedback
-
-## Features
-
-- Area capture
-- Window capture
-- Timed capture
-- Floating shots with opacity, visibility mode, click-through, resize, fit-to-screen, and reset-size
-- Shots browser with OCR, metadata editing, batch delete, and export actions
-- Annotation tools: highlight, redaction, arrow, step, text
-- Area and window recording
-- Recordings browser with trim and GIF export
-- Configurable global shortcuts from `Settings...`
 
 ## Quick Start
 

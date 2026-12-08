@@ -608,7 +608,26 @@ final class AppCoordinator: NSObject {
 }
 
 extension AppCoordinator: NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        switch recordingService.state {
+        case .starting, .recording, .paused, .stopping:
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "A screen recording is still in progress."
+            alert.informativeText = "Stop the recording first to save your video, or quit now and discard the active capture."
+            alert.addButton(withTitle: "Keep Recording")
+            alert.addButton(withTitle: "Quit Anyway")
+            if alert.runModal() == .alertFirstButtonReturn {
+                return .terminateCancel
+            }
+        case .idle, .selectingArea:
+            break
+        }
+
         // Resolve edits without closing windows, so cancellation leaves the workspace intact.
         for window in sender.windows {
             guard let delegate = window.delegate,
