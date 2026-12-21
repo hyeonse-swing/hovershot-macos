@@ -1,3 +1,4 @@
+import Analysis
 import AppKit
 import XCTest
 @testable import Library
@@ -204,6 +205,8 @@ final class ShotLibraryToolsTests: XCTestCase {
         let shot = try store.createShot(image: image, title: "Synthetic OCR")
         let url = store.assetURL(for: shot)
         let original = try Data(contentsOf: url)
+        let searchableText = try await TextRecognitionService().recognizeText(in: image)
+        XCTAssertTrue(try XCTUnwrap(searchableText).lowercased().contains("example.com"))
         let suggestions = try await SensitiveTextRecognition.scan(url)
         let email = try XCTUnwrap(suggestions.first { $0.kind == .email })
         let redaction = try XCTUnwrap(email.annotation(imageSize: image.size))
