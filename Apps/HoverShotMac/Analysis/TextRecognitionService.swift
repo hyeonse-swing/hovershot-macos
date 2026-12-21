@@ -5,41 +5,24 @@ import Foundation
 public final class TextRecognitionService {
     public init() {}
 
+    @MainActor
     public func recognizeText(in image: NSImage) async throws -> String? {
+        // Keep AppKit access on the main actor and send only the immutable snapshot to Vision.
         guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             return nil
         }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-
-                let observations = request.results as? [VNRecognizedTextObservation] ?? []
-                let lines = observations.compactMap { observation in
-                    observation.topCandidates(1).first?.string
-                }
-
-                let normalized = lines
-                    .joined(separator: "\n")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-
-                continuation.resume(returning: normalized.isEmpty ? nil : normalized)
-            }
-
+        return try await Task.detached(priority: .userInitiated) { () throws -> String? in
+            let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
+            try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
 
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-                    try handler.perform([request])
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
+            let normalized = (request.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string }
+                .joined(separator: "\n")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return normalized.isEmpty ? nil : normalized
+        }.value
     }
 }
