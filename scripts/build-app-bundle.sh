@@ -7,7 +7,7 @@ CONFIGURATION="${1:-debug}"
 APP_NAME="HoverShot"
 EXECUTABLE_NAME="HoverShotMac"
 BUNDLE_ID="app.hovershot.mac"
-VERSION="0.2.3"
+VERSION="0.3.0"
 ICON_SCRIPT="$ROOT_DIR/scripts/generate-app-icon.swift"
 cd "$ROOT_DIR"
 SWIFT_BUILD_OPTIONS=()
@@ -57,6 +57,10 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$EXECUTABLE_PATH" "$MACOS_DIR/$EXECUTABLE_NAME"
 chmod +x "$MACOS_DIR/$EXECUTABLE_NAME"
+if [[ "$CONFIGURATION" == "release" ]]; then
+  # The linker debug map embeds absolute checkout paths. Strip it before signing.
+  strip -S "$MACOS_DIR/$EXECUTABLE_NAME"
+fi
 
 mkdir -p "$GENERATED_RESOURCES_DIR"
 swift "$ICON_SCRIPT" "$ICON_PATH" "$ICON_PREVIEW_PATH"
@@ -86,7 +90,7 @@ cat > "$INFO_PLIST" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>5</string>
+  <string>6</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>

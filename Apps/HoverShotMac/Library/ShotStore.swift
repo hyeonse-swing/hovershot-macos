@@ -170,6 +170,29 @@ public final class ShotStore {
         try save(shots: shots)
     }
 
+    public func updateFloatingStates(_ states: [UUID: FloatingShotState]) throws {
+        guard !states.isEmpty else { return }
+        var shots = try loadShots()
+        var changed = false
+        var needsBrowserRefresh = false
+        for index in shots.indices {
+            let previous = shots[index].floatingState
+            guard let next = states[shots[index].id], next != previous else { continue }
+            shots[index].floatingState = next
+            changed = true
+            if previous.isVisible != next.isVisible ||
+                previous.ignoresMouseEvents != next.ignoresMouseEvents ||
+                previous.visibilityMode != next.visibilityMode {
+                needsBrowserRefresh = true
+            }
+        }
+        guard changed else { return }
+        try writeMetadata(shots: shots)
+        if needsBrowserRefresh {
+            postStoreDidChangeNotification()
+        }
+    }
+
     public func updateRecognizedText(for shotID: UUID, to recognizedText: String?) throws {
         var shots = try loadShots()
         guard let index = shots.firstIndex(where: { $0.id == shotID }) else {
@@ -202,7 +225,12 @@ public final class ShotStore {
             throw StoreError.shotNotFound(shotID)
         }
 
-        shots[index].title = normalizedTitle(title, fallback: shots[index].title)
+        let currentTitle = shots[index].title
+        let nextTitle = normalizedTitle(title, fallback: currentTitle)
+        if nextTitle != currentTitle {
+            shots[index].title = nextTitle
+            shots[index].isProtectedFromCleanup = true
+        }
         shots[index].notes = normalizedNotes(notes)
         shots[index].tags = normalizedTags(tags)
         shots[index].isFavorite = isFavorite
@@ -233,6 +261,67 @@ public final class ShotStore {
 
         postStoreDidChangeNotification()
         return shot
+    }
+
+    private var libraryStorage: ShotLibraryStorage {
+        ShotLibraryStorage(
+            fileManager: fileManager,
+            library: baseDirectoryURL,
+            assets: assetsDirectoryURL,
+            encoder: encoder,
+            decoder: decoder
+        )
+    }
+
+    func storageInfo(
+        retention: ShotRetentionPeriod,
+        excluding protectedIDs: Set<UUID>,
+        now: Date = .now
+    ) throws -> ShotLibraryStorageInfo {
+        try libraryStorage.summary(for: loadShots(), retention: retention, excluding: protectedIDs, now: now)
+    }
+
+    func moveOldShotsToTrash(
+        retention: ShotRetentionPeriod,
+        excluding protectedIDs: Set<UUID>,
+        approvedIDs: Set<UUID>? = nil,
+        now: Date = .now,
+        trash: ((URL) throws -> Void)? = nil
+    ) throws -> Int {
+        let candidates = try storageInfo(retention: retention, excluding: protectedIDs, now: now).candidates
+            .filter { approvedIDs?.contains($0.id) ?? true }
+        let count = try libraryStorage.sendToTrash(candidates, load: loadShots, write: writeMetadata) { url in
+            if let trash {
+                try trash(url)
+            } else {
+                try fileManager.trashItem(at: url, resultingItemURL: nil)
+            }
+        }
+        if count > 0 {
+            postStoreDidChangeNotification()
+        }
+        return count
+    }
+
+    func restoreCleanupFolder(_ directory: URL) throws -> Int {
+        let count = try libraryStorage.restore(directory, current: loadShots(), write: writeMetadata)
+        if count > 0 {
+            postStoreDidChangeNotification()
+        }
+        return count
+    }
+
+    func hasInterruptedCleanup() throws -> Bool {
+        try !libraryStorage.pendingPackages().isEmpty
+    }
+
+    @discardableResult
+    func recoverInterruptedCleanups() throws -> Int {
+        let count = try libraryStorage.recoverPendingPackages(load: loadShots, write: writeMetadata)
+        if count > 0 {
+            postStoreDidChangeNotification()
+        }
+        return count
     }
 
     private func prepareStorage() throws {

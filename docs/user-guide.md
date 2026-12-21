@@ -146,6 +146,22 @@ You can:
 - reveal in Finder
 - delete one or multiple shots
 
+### Review and share redacted shots
+
+Select a shot and choose `Find Sensitive Text…`. Apple Vision runs on this Mac to find likely email addresses, phone numbers and possible card numbers. Inspect the preview before choosing `Apply Redactions`. OCR can miss details. Use `Annotate` and `Redact` to cover anything else.
+
+Copy and export produce an image with opaque masks. **The original PNG and searchable text remain in the library.** `More Actions → Show Original` reveals the unmasked original. If the image is missing, use the same command to locate the original PNG from a backup. Check the masks again after recovery. To remove a missing entry, use `More Actions → Delete`.
+
+### Compare two shots
+
+Command-click two shots and choose `Compare Shots…`. Both previews include saved annotations and masks. Equal pixel dimensions enable `Difference`, where matching pixels appear black.
+
+### Storage and recovery
+
+Open `Storage…` below the list to see image storage. Choose a retention period of 30, 60 or 90 days and inspect `Review Cleanup…`. If confirmed, the images and their metadata move together to a `HoverShot Cleanup …` folder in Trash. To recover them, drag that folder out of Trash and select it with `Restore Cleanup Folder…`. Emptying Trash removes the recovery copy.
+
+Automatic cleanup is off by default. Check the box and confirm `Save Schedule` to check at startup and hourly while running. Only hidden shots older than the chosen period qualify. Recordings, favorites, shots in use, restored or newly renamed shots, and shots with annotations, notes or tags are excluded. A title-only edit from a previous version may still qualify. Mark the shot as a favorite to keep it.
+
 ### Multi-Select Delete
 
 You can select multiple items in the left list and delete them together.
@@ -221,13 +237,14 @@ You can:
 1. Select a recording in `Recordings Browser`
 2. Click `Trim...`
 3. Adjust start and end
-4. Export the trimmed video
+4. Choose a different path from the source and select MOV or MP4. The chosen file is replaced only after successful encoding.
 
 ## Export GIF
 
 1. Select a recording in `Recordings Browser`
 2. Click `Export GIF`
-3. Choose a save location
+3. Choose a maximum dimension of 320, 480, 640, 800 or 960 px and an automatic frame rate or 4, 6, 8, 10 or 12 FPS.
+4. Check the dimensions, effective FPS and estimated file size before saving. Longer clips may use fewer FPS to stay within 90 frames. Estimates sample up to three frames and can differ from the final size.
 
 ## Settings And Shortcuts
 

@@ -43,6 +43,14 @@ final class AppCoordinator: NSObject {
     private func makeShotsBrowserWindowController() -> ShotsBrowserWindowController {
         let controller = ShotsBrowserWindowController(shotStore: shotStore)
         controller.delegate = self
+        controller.protectedShotIDs = { [weak self] in
+            self?.floatingWindowCoordinator.presentedShotIDs ?? []
+        }
+        controller.editingShotIDs = { [weak self] in
+            guard let self else { return [] }
+            return Set(self.annotationEditorControllers.keys)
+        }
+        controller.window?.isReleasedWhenClosed = false
         return controller
     }
     private lazy var settingsWindowController: SettingsWindowController = {
@@ -141,6 +149,7 @@ final class AppCoordinator: NSObject {
         refreshFloatingShotsMenu()
         updateRecordingMenu(for: recordingService.state)
         restoreVisibleShotsOnLaunch()
+        shotsBrowserWindowController.startAutomaticCleanup()
         registerConfiguredHotKeys()
         if ProcessInfo.processInfo.environment["HOVERSHOT_DEBUG_OPEN_SHOTS_BROWSER"] == "1" {
             openShotsBrowser()
@@ -182,7 +191,7 @@ final class AppCoordinator: NSObject {
         do {
             try floatingWindowCoordinator.restoreAllShots()
         } catch {
-            NSLog("Failed to restore shots: \(error.localizedDescription)")
+            presentErrorAlert(message: "Some shots could not be restored.", detail: error.localizedDescription)
         }
     }
 
@@ -323,15 +332,12 @@ final class AppCoordinator: NSObject {
     }
 
     private func openShotsBrowser() {
-        RuntimeTrace.log("openShotsBrowser begin existingVisible=\(shotsBrowserWindowController.window?.isVisible == true)")
-        if shotsBrowserWindowController.window?.isVisible != true {
-            shotsBrowserWindowController.close()
-            shotsBrowserWindowController = makeShotsBrowserWindowController()
-            RuntimeTrace.log("openShotsBrowser recreated controller")
+        // Storage, comparison and the cleanup schedule share this controller's lifetime.
+        if let window = shotsBrowserWindowController.window, window.isMiniaturized {
+            window.deminiaturize(nil)
         }
-
+        shotsBrowserWindowController.reloadShots()
         shotsBrowserWindowController.present()
-        RuntimeTrace.log("openShotsBrowser end windowVisible=\(shotsBrowserWindowController.window?.isVisible == true)")
     }
 
     private func openRecordingsBrowser() {
@@ -638,6 +644,12 @@ extension AppCoordinator: NSApplicationDelegate {
                 return .terminateCancel
             }
         }
+        do {
+            try floatingWindowCoordinator.flushPendingChanges()
+        } catch {
+            presentErrorAlert(message: "Could not save floating windows.", detail: error.localizedDescription)
+            return .terminateCancel
+        }
         return .terminateNow
     }
 }
@@ -654,10 +666,7 @@ extension AppCoordinator: MenuBarControllerDelegate {
 
     func menuBarController(_ controller: MenuBarController, didSelectToggleIgnoreMouseClicksForShotWithID shotID: UUID) {
         do {
-            var shot = try shotStore.loadShot(withID: shotID)
-            shot.floatingState.ignoresMouseEvents.toggle()
-            try shotStore.upsert(shot)
-            floatingWindowCoordinator.refreshShotIfPresented(withID: shotID)
+            try floatingWindowCoordinator.toggleClickThrough(for: shotID)
         } catch {
             presentErrorAlert(message: "Failed to update shot interaction mode.", detail: error.localizedDescription)
         }
@@ -769,6 +778,13 @@ extension AppCoordinator: MenuBarControllerDelegate {
 extension AppCoordinator: ShotsBrowserWindowControllerDelegate {
     func shotsBrowserWindowController(
         _ controller: ShotsBrowserWindowController,
+        didApplyRedactionsTo shotID: UUID
+    ) {
+        floatingWindowCoordinator.refreshShotIfPresented(withID: shotID)
+    }
+
+    func shotsBrowserWindowController(
+        _ controller: ShotsBrowserWindowController,
         didRequestOpen shot: Shot
     ) {
         do {
@@ -808,15 +824,30 @@ extension AppCoordinator: ShotsBrowserWindowControllerDelegate {
         _ controller: ShotsBrowserWindowController,
         didRequestRevealInFinder shot: Shot
     ) {
-        exportService.revealInFinder(for: shot)
+        do {
+            let current = try shotStore.loadShot(withID: shot.id)
+            if try ShotAssetRecovery.hasOriginal(for: current, in: shotStore) {
+                exportService.revealInFinder(for: current)
+                return
+            }
+
+            let panel = try ShotAssetRecovery.makeOpenPanel(for: current)
+            guard panel.runModal() == .OK, let source = panel.url else { return }
+            let restored = try ShotAssetRecovery.restore(from: source, for: current.id, in: shotStore)
+            controller.reloadShots()
+            floatingWindowCoordinator.refreshShotIfPresented(withID: restored.id)
+            exportService.revealInFinder(for: restored)
+        } catch {
+            presentErrorAlert(message: "Could not open the original.", detail: error.localizedDescription)
+        }
     }
 
     func shotsBrowserWindowController(
         _ controller: ShotsBrowserWindowController,
         didRequestDelete shot: Shot
     ) throws {
-        floatingWindowCoordinator.closeShot(withID: shot.id)
         _ = try shotStore.deleteShot(withID: shot.id)
+        floatingWindowCoordinator.closeShot(withID: shot.id)
     }
 
     func shotsBrowserWindowController(

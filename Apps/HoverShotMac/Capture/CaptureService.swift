@@ -3,7 +3,7 @@ import Analysis
 import CoreGraphics
 import Foundation
 import Library
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 import Shared
 
 public enum CaptureError: LocalizedError, Equatable {
