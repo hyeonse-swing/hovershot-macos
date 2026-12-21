@@ -134,6 +134,7 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         case notes
         case tags
         case isFavorite
+        case isProtectedFromCleanup
     }
 
     public var id: UUID
@@ -146,6 +147,7 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
     public var notes: String?
     public var tags: [String]
     public var isFavorite: Bool
+    public var isProtectedFromCleanup: Bool
 
     public init(
         id: UUID = UUID(),
@@ -157,7 +159,8 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         floatingState: FloatingShotState = FloatingShotState(),
         notes: String? = nil,
         tags: [String] = [],
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        isProtectedFromCleanup: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -169,6 +172,7 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         self.notes = notes
         self.tags = tags
         self.isFavorite = isFavorite
+        self.isProtectedFromCleanup = isProtectedFromCleanup
     }
 
     public init(from decoder: any Decoder) throws {
@@ -183,6 +187,7 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         notes = try container.decodeIfPresent(String.self, forKey: .notes)
         tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
         isFavorite = try container.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        isProtectedFromCleanup = try container.decodeIfPresent(Bool.self, forKey: .isProtectedFromCleanup) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -197,5 +202,8 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         try container.encodeIfPresent(notes, forKey: .notes)
         try container.encode(tags, forKey: .tags)
         try container.encode(isFavorite, forKey: .isFavorite)
+        if isProtectedFromCleanup {
+            try container.encode(true, forKey: .isProtectedFromCleanup)
+        }
     }
 }

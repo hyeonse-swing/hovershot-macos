@@ -70,9 +70,19 @@ public final class RecordingTrimExportService {
         startTime: TimeInterval,
         endTime: TimeInterval
     ) async throws -> URL {
-        guard endTime > startTime else {
+        guard startTime.isFinite, endTime.isFinite, endTime > startTime else {
             throw RecordingTrimExportError.invalidRange
         }
+
+        let fileType: AVFileType
+        switch requestedDestinationURL.pathExtension.lowercased() {
+        case "mov": fileType = .mov
+        case "mp4": fileType = .mp4
+        default: throw RecordingTrimExportError.unsupportedFileType
+        }
+        let output = try RecordingExportDestination(requestedDestinationURL, source: sourceURL)
+        defer { output.discard() }
+        try Task.checkCancellation()
 
         let asset = AVURLAsset(url: sourceURL)
         let duration = try await asset.load(.duration)
@@ -94,21 +104,11 @@ public final class RecordingTrimExportService {
             throw RecordingTrimExportError.failedToCreateExportSession
         }
 
-        let fileType = preferredFileType(from: exportSession.supportedFileTypes)
-        guard let fileType else {
+        guard exportSession.supportedFileTypes.contains(fileType) else {
             throw RecordingTrimExportError.unsupportedFileType
         }
 
-        let destinationURL = normalizedDestinationURL(
-            requestedDestinationURL,
-            fileType: fileType
-        )
-
-        if FileManager.default.fileExists(atPath: destinationURL.path) {
-            try FileManager.default.removeItem(at: destinationURL)
-        }
-
-        exportSession.outputURL = destinationURL
+        exportSession.outputURL = output.temporaryURL
         exportSession.outputFileType = fileType
         exportSession.shouldOptimizeForNetworkUse = true
         exportSession.timeRange = CMTimeRange(
@@ -117,7 +117,8 @@ public final class RecordingTrimExportService {
         )
 
         try await export(session: exportSession)
-        return destinationURL
+        try output.commit()
+        return requestedDestinationURL
     }
 
     private func export(session: AVAssetExportSession) async throws {
@@ -144,32 +145,6 @@ public final class RecordingTrimExportService {
                 }
             }
         }
-    }
-
-    private func preferredFileType(from supportedFileTypes: [AVFileType]) -> AVFileType? {
-        if supportedFileTypes.contains(.mp4) {
-            return .mp4
-        }
-
-        if supportedFileTypes.contains(.mov) {
-            return .mov
-        }
-
-        return supportedFileTypes.first
-    }
-
-    private func normalizedDestinationURL(
-        _ url: URL,
-        fileType: AVFileType
-    ) -> URL {
-        let fileExtension = switch fileType {
-        case .mov: "mov"
-        default: "mp4"
-        }
-
-        return url
-            .deletingPathExtension()
-            .appendingPathExtension(fileExtension)
     }
 
     private func defaultFileName(for recording: RecordingItem) -> String {

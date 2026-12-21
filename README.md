@@ -30,6 +30,16 @@ Download the latest packaged `.zip` from [GitHub Releases](https://github.com/hy
 - Recordings browser with trim and GIF export
 - Configurable global shortcuts from `Settings...`
 
+## In this source build
+
+- **Find Sensitive Text…** suggests opaque masks for email addresses, phone numbers and possible card numbers. Review the preview before applying. OCR can miss details. The original and searchable text remain in the library.
+- Select two shots and choose **Compare Shots…** for a side-by-side view. Equal pixel dimensions also enable a difference image.
+- **Storage…** shows image usage and previews recoverable cleanup. Automatic cleanup is off by default. See the [user guide](docs/user-guide.md) for exclusions and recovery.
+- GIF export offers a size limit, target frame rate and estimated file size. Video trims use the chosen MOV or MP4 extension and replace the destination only after encoding succeeds.
+- Window movement is saved in batches. If the original PNG is missing, select the shot and use **Show Original** to locate it.
+
+CI targets Xcode 16.4 on macOS 15 with the macOS 15.5 SDK.
+
 ## 0.2.x usability improvements
 
 - Search counts, clear-filter recovery, and helpful empty states

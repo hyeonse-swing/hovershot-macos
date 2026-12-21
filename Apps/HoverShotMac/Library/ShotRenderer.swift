@@ -7,20 +7,37 @@ public enum ShotRenderer {
             return baseImage
         }
 
+        let bounds = CGRect(origin: .zero, size: baseImage.size)
+        // The active display may have a different backing scale than the
+        // capture. Draw at the source resolution even after moving screens.
+        if !bounds.isEmpty,
+           let source = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let bitmap = NSBitmapImageRep(
+               bitmapDataPlanes: nil, pixelsWide: source.width, pixelsHigh: source.height,
+               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+           ), let graphics = NSGraphicsContext(bitmapImageRep: bitmap) {
+            let context = graphics.cgContext
+            let pixels = CGRect(x: 0, y: 0, width: source.width, height: source.height)
+            context.draw(source, in: pixels)
+            context.translateBy(x: 0, y: pixels.height)
+            context.scaleBy(x: pixels.width / bounds.width, y: -pixels.height / bounds.height)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            drawAnnotations(shot.annotations, in: bounds, sourceImageSize: bounds.size)
+            NSGraphicsContext.restoreGraphicsState()
+            bitmap.size = bounds.size
+            let renderedImage = NSImage(size: bounds.size)
+            renderedImage.addRepresentation(bitmap)
+            return renderedImage
+        }
+
+        // Retain AppKit's vector fallback for images without a bitmap.
         let renderedImage = NSImage(size: baseImage.size)
         renderedImage.lockFocusFlipped(true)
         defer { renderedImage.unlockFocus() }
-
-        let targetRect = NSRect(origin: .zero, size: baseImage.size)
-        baseImage.draw(
-            in: targetRect,
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: true,
-            hints: nil
-        )
-        drawAnnotations(shot.annotations, in: targetRect, sourceImageSize: baseImage.size)
+        baseImage.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        drawAnnotations(shot.annotations, in: bounds, sourceImageSize: bounds.size)
         return renderedImage
     }
 
@@ -41,7 +58,8 @@ public enum ShotRenderer {
         let scaleX = targetRect.width / sourceImageSize.width
         let scaleY = targetRect.height / sourceImageSize.height
 
-        for annotation in annotations {
+        // A later highlight or text annotation must not affect the safety mask.
+        for annotation in annotations where annotation.style != .redaction {
             drawAnnotation(
                 annotation,
                 in: targetRect,
@@ -49,6 +67,24 @@ public enum ShotRenderer {
                 scaleX: scaleX,
                 scaleY: scaleY
             )
+        }
+        for mask in annotations where mask.style == .redaction {
+            let rect = mask.rect.cgRect.standardized
+            let scaled = CGRect(
+                x: targetRect.minX + rect.minX * scaleX,
+                y: targetRect.minY + rect.minY * scaleY,
+                width: rect.width * scaleX,
+                height: rect.height * scaleY
+            )
+            guard !scaled.isEmpty, let context = NSGraphicsContext.current?.cgContext else { continue }
+            context.saveGState()
+            context.setShouldAntialias(false)
+            context.setAlpha(1)
+            context.setBlendMode(.copy)
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            let pixels = context.convertToDeviceSpace(scaled).standardized.integral
+            context.fill(context.convertToUserSpace(pixels).standardized)
+            context.restoreGState()
         }
     }
 
@@ -60,7 +96,9 @@ public enum ShotRenderer {
         scaleY: CGFloat
     ) {
         switch annotation.style {
-        case .highlight, .redaction:
+        case .redaction:
+            return // Drawn last in device pixels.
+        case .highlight:
             let sourceRect = annotation.rect.cgRect.standardized
             let scaledRect = CGRect(
                 x: targetRect.minX + sourceRect.minX * scaleX,
@@ -68,7 +106,7 @@ public enum ShotRenderer {
                 width: sourceRect.width * scaleX,
                 height: sourceRect.height * scaleY
             )
-            drawBoxAnnotation(annotation, in: scaledRect)
+            drawHighlight(in: scaledRect)
         case .arrow:
             drawArrowAnnotation(
                 annotation,
@@ -98,7 +136,7 @@ public enum ShotRenderer {
         }
     }
 
-    private static func drawBoxAnnotation(_ annotation: ShotAnnotation, in rect: CGRect) {
+    private static func drawHighlight(in rect: CGRect) {
         let rect = rect.standardized.integral.insetBy(dx: 1, dy: 1)
         guard rect.width > 0, rect.height > 0 else {
             return
@@ -107,20 +145,11 @@ public enum ShotRenderer {
         let radius = min(max(min(rect.width, rect.height) * 0.08, 6), 16)
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
-        switch annotation.style {
-        case .highlight:
-            NSColor.systemYellow.withAlphaComponent(0.22).setFill()
-            path.fill()
-
-            NSColor.systemOrange.withAlphaComponent(0.95).setStroke()
-            path.lineWidth = max(3, min(rect.width, rect.height) * 0.025)
-            path.stroke()
-        case .redaction:
-            NSColor.black.withAlphaComponent(0.94).setFill()
-            path.fill()
-        case .arrow, .step, .text:
-            break
-        }
+        NSColor.systemYellow.withAlphaComponent(0.22).setFill()
+        path.fill()
+        NSColor.systemOrange.withAlphaComponent(0.95).setStroke()
+        path.lineWidth = max(3, min(rect.width, rect.height) * 0.025)
+        path.stroke()
     }
 
     private static func drawArrowAnnotation(

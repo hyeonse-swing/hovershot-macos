@@ -66,4 +66,22 @@ final class FloatingWindowPlacementTests: XCTestCase {
         XCTAssertEqual(window.screen, targetScreen)
         XCTAssertEqual(window.frame, movedFrame, "Reopening a visible shot must keep the user's placement")
     }
+
+    @MainActor
+    func testClickThroughChangesAreReportedAfterAnExternalUpdate() {
+        _ = NSApplication.shared
+        let image = NSImage(size: NSSize(width: 320, height: 200))
+        let shot = Shot(title: "HoverShot interaction test", assetFileName: "fixture.png")
+        let controller = FloatingShotWindowController(shot: shot, image: image)
+        defer { controller.close() }
+        var reports: [Bool] = []
+        controller.onStateChange = { _, state in reports.append(state.ignoresMouseEvents) }
+
+        controller.setClickThrough(true, notify: true)
+        // Menu bar changes are persisted by the coordinator before the window is updated.
+        controller.setClickThrough(false)
+        controller.setClickThrough(true, notify: true)
+
+        XCTAssertEqual(reports, [true, true])
+    }
 }

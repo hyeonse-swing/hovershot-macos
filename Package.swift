@@ -17,7 +17,7 @@ let package = Package(
     targets: [
         .testTarget(
             name: "HoverShotUXTests",
-            dependencies: ["Library", "Capture", "Editing", "FloatingShots"],
+            dependencies: ["Library", "Capture", "Editing", "FloatingShots", "Export"],
             path: "Tests/HoverShotUXTests"
         ),
         .target(

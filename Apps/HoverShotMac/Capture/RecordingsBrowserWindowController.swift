@@ -51,7 +51,7 @@ public final class RecordingsBrowserWindowController: NSWindowController {
     private let saveDetailsButton = NSButton(title: "Save Details", target: nil, action: nil)
     private let openButton = NSButton(title: "Open", target: nil, action: nil)
     private let trimButton = NSButton(title: "Trim…", target: nil, action: nil)
-    private let exportGIFButton = NSButton(title: "Export GIF", target: nil, action: nil)
+    private let exportGIFButton = NSButton(title: "Export GIF…", target: nil, action: nil)
     private let revealButton = NSButton(title: "Reveal", target: nil, action: nil)
     private let deleteButton = NSButton(title: "Delete", target: nil, action: nil)
     private let openFolderButton = NSButton(title: "Open Folder", target: nil, action: nil)
@@ -67,6 +67,7 @@ public final class RecordingsBrowserWindowController: NSWindowController {
     private var filteredRecordings: [RecordingItem] = []
     private var selectedRecordingID: String?
     private var isUpdatingMetadataForm = false
+    private var isExportingGIF = false
     private struct MetadataDraft: Equatable {
         var title: String
         var notes: String
@@ -556,7 +557,7 @@ public final class RecordingsBrowserWindowController: NSWindowController {
         saveDetailsButton.isEnabled = enabled
         openButton.isEnabled = enabled
         trimButton.isEnabled = enabled
-        exportGIFButton.isEnabled = enabled
+        exportGIFButton.isEnabled = enabled && !isExportingGIF
         revealButton.isEnabled = enabled
         deleteButton.isEnabled = enabled
     }
@@ -666,17 +667,28 @@ public final class RecordingsBrowserWindowController: NSWindowController {
 
     @objc
     private func handleExportGIFSelectedRecording() {
-        guard let recording = selectedRecording() else {
+        guard !isExportingGIF, let recording = selectedRecording() else {
             return
         }
 
+        isExportingGIF = true
+        exportGIFButton.title = "Exporting GIF…"
+        exportGIFButton.isEnabled = false
         Task { [weak self] in
             guard let self else {
                 return
             }
 
+            defer {
+                isExportingGIF = false
+                exportGIFButton.title = "Export GIF…"
+                exportGIFButton.isEnabled = selectedRecording() != nil
+            }
             do {
-                guard let outputURL = try await gifExportService.exportInteractively(recording: recording) else {
+                guard let outputURL = try await gifExportService.exportInteractively(
+                    recording: recording,
+                    attachedTo: window
+                ) else {
                     return
                 }
 

@@ -16,6 +16,11 @@ public protocol ShotsBrowserWindowControllerDelegate: AnyObject {
 
     func shotsBrowserWindowController(
         _ controller: ShotsBrowserWindowController,
+        didApplyRedactionsTo shotID: UUID
+    )
+
+    func shotsBrowserWindowController(
+        _ controller: ShotsBrowserWindowController,
         didRequestCopy shot: Shot
     ) throws
 
@@ -47,6 +52,13 @@ public protocol ShotsBrowserWindowControllerDelegate: AnyObject {
         tags: [String],
         isFavorite: Bool
     ) throws
+}
+
+public extension ShotsBrowserWindowControllerDelegate {
+    func shotsBrowserWindowController(
+        _ controller: ShotsBrowserWindowController,
+        didApplyRedactionsTo shotID: UUID
+    ) {}
 }
 
 @MainActor
@@ -96,13 +108,17 @@ public final class ShotsBrowserWindowController: NSWindowController {
 
     public weak var delegate: ShotsBrowserWindowControllerDelegate?
 
+    public var protectedShotIDs: () -> Set<UUID> = { [] }
+    public var editingShotIDs: () -> Set<UUID> = { [] }
+
     private let shotStore: ShotStore
+    private let defaults: UserDefaults
     private let detectedDataService = DetectedDataService()
     private let searchField = NSSearchField()
     private let scopePopUpButton = NSPopUpButton()
     private let tableView = NSTableView()
     private let detailScrollView = NSScrollView()
-    private let previewImageView = NSImageView()
+    private let previewImageView = PreviewImageView()
     private var previewHeightConstraint: NSLayoutConstraint?
     private let titleField = NSTextField()
     private let metadataField = NSTextField(labelWithString: "Create a shot to populate the browser.")
@@ -120,9 +136,12 @@ public final class ShotsBrowserWindowController: NSWindowController {
     private let annotateButton = NSButton(title: "Annotate", target: nil, action: nil)
     private let copyButton = NSButton(title: "Copy", target: nil, action: nil)
     private let exportButton = NSButton(title: "Export", target: nil, action: nil)
-    private let revealButton = NSButton(title: "Show in Finder", target: nil, action: nil)
-    private let deleteButton = NSButton(title: "Delete", target: nil, action: nil)
-    private let refreshButton = NSButton(title: "Refresh", target: nil, action: nil)
+    private let redactButton = NSButton(title: "Find Sensitive Text…", target: nil, action: nil)
+    private let compareButton = NSButton(title: "Compare Shots…", target: nil, action: nil)
+    private let storageButton = NSButton(title: "Storage…", target: nil, action: nil)
+    private let moreActionsButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let revealItem = NSMenuItem(title: "Show Original", action: nil, keyEquivalent: "")
+    private let deleteItem = NSMenuItem(title: "Delete", action: nil, keyEquivalent: "")
     private let emptyLabel = NSTextField(labelWithString: "No shots match the current filter.")
     private let resultCountField = NSTextField(labelWithString: "")
     private let feedbackField = NSTextField(labelWithString: "")
@@ -143,8 +162,13 @@ public final class ShotsBrowserWindowController: NSWindowController {
     private var drafts: [UUID: MetadataDraft] = [:]
     private var displayedShot: Shot?
     private var isReloading = false
+    private var automaticCleanup: Task<Void, Never>?
+    private var storageWindow: ShotStorageWindowController?
+    private var comparisonWindow: ShotComparisonWindowController?
+    private var redactionScanID: UUID?
     private let tableContextMenu = NSMenu(title: "Shot Actions")
     private let deleteSelectedMenuItem = NSMenuItem(title: "Delete Selected Shots", action: nil, keyEquivalent: "")
+    private let compareMenuItem = NSMenuItem(title: "Compare Selected Shots…", action: nil, keyEquivalent: "")
 
     private var allShots: [Shot] = []
     private var filteredShots: [Shot] = []
@@ -160,8 +184,17 @@ public final class ShotsBrowserWindowController: NSWindowController {
         override var isFlipped: Bool { true }
     }
 
-    public init(shotStore: ShotStore) {
+    private final class PreviewImageView: NSImageView {
+        // The preview fits its viewport. The source image's width must not
+        // become a minimum width for the browser.
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+        }
+    }
+
+    public init(shotStore: ShotStore, defaults: UserDefaults = .standard) {
         self.shotStore = shotStore
+        self.defaults = defaults
 
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: 280, y: 200), size: Self.preferredWindowSize),
@@ -195,7 +228,77 @@ public final class ShotsBrowserWindowController: NSWindowController {
     }
 
     deinit {
+        automaticCleanup?.cancel()
         NotificationCenter.default.removeObserver(self)
+    }
+
+    public func startAutomaticCleanup() {
+        guard automaticCleanup == nil else { return }
+        automaticCleanup = Task { [weak self] in
+            // Give the app time to restore its visible windows before checking eligibility.
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            // Recover interrupted moves before attempting another scheduled cleanup.
+            if self?.recoverInterruptedCleanups() == false {
+                self?.runAutomaticCleanup()
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3_600))
+                guard !Task.isCancelled else { return }
+                if self?.recoverInterruptedCleanups() == false {
+                    self?.runAutomaticCleanup()
+                }
+            }
+        }
+    }
+
+    private func cleanupProtection() -> Set<UUID> {
+        var ids = protectedShotIDs().union(editingShotIDs()).union(drafts.keys)
+        if window?.isVisible == true {
+            ids.formUnion(selectedShots().map(\.id))
+        }
+        if let comparisonWindow {
+            ids.formUnion(comparisonWindow.shotIDs)
+        }
+        if let redactionScanID {
+            ids.insert(redactionScanID)
+        }
+        return ids
+    }
+
+    private func recoverInterruptedCleanups() -> Bool {
+        do {
+            let recovered = try shotStore.recoverInterruptedCleanups()
+            if recovered > 0 {
+                feedbackField.stringValue = "\(recovered) shots recovered from an interrupted cleanup."
+            }
+            return recovered > 0
+        } catch {
+            showCleanupError(error)
+            return true
+        }
+    }
+
+    private func runAutomaticCleanup() {
+        guard ShotStorageWindowController.cleanupEnabled(defaults),
+              window?.attachedSheet == nil,
+              storageWindow?.window?.isVisible != true else { return }
+        do {
+            let count = try shotStore.moveOldShotsToTrash(
+                retention: ShotStorageWindowController.retention(defaults),
+                excluding: cleanupProtection()
+            )
+            if count > 0 {
+                feedbackField.stringValue = "\(count) eligible shots moved to Trash."
+            }
+        } catch {
+            showCleanupError(error)
+        }
+    }
+
+    private func showCleanupError(_ error: Error) {
+        feedbackField.stringValue = "Shot cleanup could not finish. \(error.localizedDescription)"
+        NSLog("HoverShot: automatic shot cleanup could not finish.")
     }
 
     public func present() {
@@ -307,8 +410,10 @@ public final class ShotsBrowserWindowController: NSWindowController {
         tableView.selectionHighlightStyle = .regular
         deleteSelectedMenuItem.target = self
         deleteSelectedMenuItem.action = #selector(handleDeleteSelectedShot)
+        compareMenuItem.target = self
+        compareMenuItem.action = #selector(handleCompareSelectedShots)
         tableContextMenu.autoenablesItems = false
-        tableContextMenu.items = [deleteSelectedMenuItem]
+        tableContextMenu.items = [compareMenuItem, deleteSelectedMenuItem]
         tableView.menu = tableContextMenu
         scrollView.documentView = tableView
 
@@ -326,8 +431,16 @@ public final class ShotsBrowserWindowController: NSWindowController {
         clearFiltersButton.isHidden = true
         resultCountField.textColor = .secondaryLabelColor
         resultCountField.font = .systemFont(ofSize: 11)
+        resultCountField.lineBreakMode = .byTruncatingTail
+        resultCountField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         resultCountField.translatesAutoresizingMaskIntoConstraints = false
+        storageButton.bezelStyle = .rounded
+        storageButton.target = self
+        storageButton.action = #selector(handleOpenStorage)
+        storageButton.translatesAutoresizingMaskIntoConstraints = false
+        storageButton.setAccessibilityLabel("Shot library storage")
         container.addSubview(resultCountField)
+        container.addSubview(storageButton)
         container.addSubview(clearFiltersButton)
         container.addSubview(searchField)
         container.addSubview(scopePopUpButton)
@@ -346,7 +459,7 @@ public final class ShotsBrowserWindowController: NSWindowController {
             scrollView.topAnchor.constraint(equalTo: scopePopUpButton.bottomAnchor, constant: 12),
             scrollView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
             scrollView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
-            scrollView.bottomAnchor.constraint(equalTo: resultCountField.topAnchor, constant: -8),
+            scrollView.bottomAnchor.constraint(equalTo: storageButton.topAnchor, constant: -8),
 
             emptyLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor, constant: -20),
@@ -355,7 +468,10 @@ public final class ShotsBrowserWindowController: NSWindowController {
             clearFiltersButton.topAnchor.constraint(equalTo: emptyLabel.bottomAnchor, constant: 12),
             clearFiltersButton.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             resultCountField.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
-            resultCountField.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -12)
+            resultCountField.trailingAnchor.constraint(lessThanOrEqualTo: storageButton.leadingAnchor, constant: -6),
+            resultCountField.centerYAnchor.constraint(equalTo: storageButton.centerYAnchor),
+            storageButton.trailingAnchor.constraint(equalTo: searchField.trailingAnchor),
+            storageButton.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8)
         ])
 
         return container
@@ -471,20 +587,22 @@ public final class ShotsBrowserWindowController: NSWindowController {
         tagsField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         tagsField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        [openButton, annotateButton, copyButton, exportButton, revealButton, deleteButton, refreshButton].forEach {
+        [openButton, annotateButton, redactButton, compareButton, copyButton, exportButton].forEach {
             $0.bezelStyle = .rounded
             $0.target = self
         }
         openButton.action = #selector(handleOpenSelectedShot)
         annotateButton.action = #selector(handleAnnotateSelectedShot)
+        redactButton.action = #selector(handleFindSensitiveText)
+        redactButton.toolTip = "Use text recognition on this Mac to suggest areas to cover."
+        compareButton.action = #selector(handleCompareSelectedShots)
+        compareButton.toolTip = "Select two shots to compare their images."
         copyButton.action = #selector(handleCopySelectedShot)
         exportButton.action = #selector(handleExportSelectedShot)
-        revealButton.action = #selector(handleRevealSelectedShot)
-        deleteButton.action = #selector(handleDeleteSelectedShot)
-        refreshButton.action = #selector(handleRefresh)
+        configureMoreActions()
         primaryActionsContainer.translatesAutoresizingMaskIntoConstraints = false
 
-        let favoriteRow = NSStackView(views: [makeEditorLabel("Favorite"), favoriteButton])
+        let favoriteRow = NSStackView(views: [makeEditorLabel("Library"), favoriteButton])
         favoriteRow.orientation = .horizontal
         favoriteRow.alignment = .centerY
         favoriteRow.spacing = 12
@@ -510,6 +628,7 @@ public final class ShotsBrowserWindowController: NSWindowController {
 
         let infoStack = NSStackView(views: [titleField, metadataField, stateField])
         infoStack.orientation = .vertical
+        infoStack.alignment = .leading
         infoStack.spacing = 8
         infoStack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -525,16 +644,19 @@ public final class ShotsBrowserWindowController: NSWindowController {
         container.addSubview(primaryActionsContainer)
 
         NSLayoutConstraint.activate([
-            previewImageView.topAnchor.constraint(equalTo: container.topAnchor, constant: 24),
+            previewImageView.topAnchor.constraint(equalTo: primaryActionsContainer.bottomAnchor, constant: 14),
             previewImageView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24),
             previewImageView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -24),
 
 
-            infoStack.topAnchor.constraint(equalTo: primaryActionsContainer.bottomAnchor, constant: 20),
+            infoStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 20),
             infoStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24),
             infoStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -24),
+            titleField.widthAnchor.constraint(equalTo: infoStack.widthAnchor),
+            metadataField.widthAnchor.constraint(equalTo: infoStack.widthAnchor),
+            stateField.widthAnchor.constraint(equalTo: infoStack.widthAnchor),
 
-            ocrField.topAnchor.constraint(equalTo: infoStack.bottomAnchor, constant: 12),
+            ocrField.topAnchor.constraint(equalTo: previewImageView.bottomAnchor, constant: 12),
             ocrField.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 40),
             ocrField.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -40),
 
@@ -544,7 +666,6 @@ public final class ShotsBrowserWindowController: NSWindowController {
 
             ocrActionsStack.topAnchor.constraint(equalTo: ocrActionsLabel.bottomAnchor, constant: 8),
             ocrActionsStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 40),
-            ocrActionsStack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -40),
 
             favoriteRow.topAnchor.constraint(equalTo: ocrActionsStack.bottomAnchor, constant: 18),
             favoriteRow.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24),
@@ -564,14 +685,33 @@ public final class ShotsBrowserWindowController: NSWindowController {
             metadataActionRow.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -24),
             notesScrollView.widthAnchor.constraint(equalTo: notesStack.widthAnchor),
 
-            primaryActionsContainer.topAnchor.constraint(equalTo: previewImageView.bottomAnchor, constant: 12),
+            primaryActionsContainer.topAnchor.constraint(equalTo: infoStack.bottomAnchor, constant: 12),
             primaryActionsContainer.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24),
-            primaryActionsContainer.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -24)
         ])
 
         configurePrimaryActionRows()
         updateButtons(enabled: false)
         return detailScrollView
+    }
+
+    private func configureMoreActions() {
+        let menu = NSMenu(title: "More Shot Actions")
+        menu.autoenablesItems = false
+        menu.addItem(NSMenuItem(title: "More Actions", action: nil, keyEquivalent: ""))
+        revealItem.target = self
+        revealItem.action = #selector(handleRevealSelectedShot)
+        revealItem.toolTip = "Show the original image in Finder. The original keeps its unredacted content."
+        deleteItem.target = self
+        deleteItem.action = #selector(handleDeleteSelectedShot)
+        let refreshItem = NSMenuItem(title: "Refresh", action: #selector(handleRefresh), keyEquivalent: "")
+        refreshItem.target = self
+        menu.addItem(revealItem)
+        menu.addItem(refreshItem)
+        menu.addItem(.separator())
+        menu.addItem(deleteItem)
+        moreActionsButton.menu = menu
+        moreActionsButton.setAccessibilityLabel("More shot actions")
+        moreActionsButton.bezelStyle = .rounded
     }
 
     private func applyFilter() {
@@ -630,7 +770,7 @@ public final class ShotsBrowserWindowController: NSWindowController {
         guard let shot else {
             isUpdatingMetadataForm = true
             feedbackField.stringValue = ""
-            previewImageView.image = nil
+            updatePreview(nil)
             titleField.stringValue = "No shot selected"
             metadataField.stringValue = "Choose a shot from the list to preview it."
             stateField.stringValue = ""
@@ -646,10 +786,13 @@ public final class ShotsBrowserWindowController: NSWindowController {
         }
 
         isUpdatingMetadataForm = true
-        previewImageView.image = shotStore.loadRenderedImage(for: shot)
+        let image = shotStore.loadRenderedImage(for: shot)
+        updatePreview(image, showsPlaceholder: true)
         let draft = drafts[shot.id] ?? MetadataDraft(shot: shot)
         titleField.stringValue = draft.title
-        metadataField.stringValue = metadataString(for: shot)
+        metadataField.stringValue = image == nil
+            ? metadataString(for: shot) + "\nThe image is missing or couldn’t be opened."
+            : metadataString(for: shot)
         stateField.stringValue = stateString(for: shot)
         favoriteButton.state = draft.isFavorite ? .on : .off
         tagsField.stringValue = draft.tags
@@ -667,9 +810,11 @@ public final class ShotsBrowserWindowController: NSWindowController {
         displayedShot = nil
         feedbackField.stringValue = ""
         isUpdatingMetadataForm = true
-        previewImageView.image = nil
+        updatePreview(nil)
         titleField.stringValue = "\(shots.count) shots selected"
-        metadataField.stringValue = "Delete the selected shots, or select a single shot to inspect and edit it."
+        metadataField.stringValue = shots.count == 2
+            ? "Compare these two shots or select one to inspect and edit it."
+            : "Choose two shots to compare or one to inspect and edit."
         stateField.stringValue = ""
         favoriteButton.state = .off
         tagsField.stringValue = ""
@@ -681,15 +826,24 @@ public final class ShotsBrowserWindowController: NSWindowController {
         updateButtonsForSelection(count: shots.count)
     }
 
+    private func updatePreview(_ image: NSImage?, showsPlaceholder: Bool = false) {
+        previewImageView.image = image
+        previewImageView.isHidden = image == nil && !showsPlaceholder
+        previewHeightConstraint?.constant = image != nil ? 188 : (showsPlaceholder ? 80 : 0)
+    }
+
     private func updateButtons(enabled: Bool) {
         titleField.isEditable = enabled
         titleField.isEnabled = enabled
         openButton.isEnabled = enabled
         annotateButton.isEnabled = enabled
+        redactButton.isEnabled = enabled && redactionScanID == nil
+        compareButton.isEnabled = false
+        compareMenuItem.isEnabled = false
         copyButton.isEnabled = enabled
         exportButton.isEnabled = enabled
-        revealButton.isEnabled = enabled
-        deleteButton.isEnabled = enabled
+        revealItem.isEnabled = enabled
+        deleteItem.isEnabled = enabled
         favoriteButton.isEnabled = enabled
         tagsField.isEnabled = enabled
         notesTextView.isEditable = enabled
@@ -699,23 +853,15 @@ public final class ShotsBrowserWindowController: NSWindowController {
     private func updateButtonsForSelection(count: Int) {
         guard count > 0 else {
             updateButtons(enabled: false)
-            deleteButton.isEnabled = false
+            deleteItem.isEnabled = false
             return
         }
 
         guard count == 1 else {
-            titleField.isEditable = false
-            titleField.isEnabled = false
-            openButton.isEnabled = false
-            annotateButton.isEnabled = false
-            copyButton.isEnabled = false
-            exportButton.isEnabled = false
-            revealButton.isEnabled = false
-            deleteButton.isEnabled = true
-            favoriteButton.isEnabled = false
-            tagsField.isEnabled = false
-            notesTextView.isEditable = false
-            saveMetadataButton.isEnabled = false
+            updateButtons(enabled: false)
+            deleteItem.isEnabled = true
+            compareButton.isEnabled = count == 2
+            compareMenuItem.isEnabled = count == 2
             return
         }
 
@@ -726,9 +872,10 @@ public final class ShotsBrowserWindowController: NSWindowController {
         let relative = relativeDateFormatter.localizedString(for: shot.createdAt, relativeTo: .now)
         let absolute = absoluteDateFormatter.string(from: shot.createdAt)
         let favorite = shot.isFavorite ? "Favorite" : nil
+        let cleanupProtection = shot.isProtectedFromCleanup ? "Protected from cleanup" : nil
         let tags = shot.tags.isEmpty ? nil : "\(shot.tags.count) tag\(shot.tags.count == 1 ? "" : "s")"
         let notes = shot.notes?.isEmpty == false ? "Notes" : nil
-        let extras = [favorite, tags, notes].compactMap { $0 }.joined(separator: " · ")
+        let extras = [favorite, tags, notes, cleanupProtection].compactMap { $0 }.joined(separator: " · ")
 
         if extras.isEmpty {
             return "Created \(relative) · \(absolute)"
@@ -826,8 +973,14 @@ public final class ShotsBrowserWindowController: NSWindowController {
         primaryActionsContainer.orientation = .vertical
         primaryActionsContainer.alignment = .leading
         primaryActionsContainer.spacing = 8
+        let buttons: [NSButton]
+        switch selectedShots().count {
+        case 1: buttons = [openButton, annotateButton, copyButton, exportButton, redactButton, moreActionsButton]
+        case 2: buttons = [compareButton, moreActionsButton]
+        default: buttons = [moreActionsButton]
+        }
         rebuildWrappedButtonRows(
-            buttons: [openButton, annotateButton, copyButton, exportButton, revealButton, deleteButton, refreshButton],
+            buttons: buttons,
             in: primaryActionsContainer,
             availableWidth: availablePrimaryActionsWidth(),
             maxColumns: 4
@@ -840,47 +993,46 @@ public final class ShotsBrowserWindowController: NSWindowController {
         availableWidth: CGFloat,
         maxColumns: Int
     ) {
-        stack.arrangedSubviews.forEach { view in
-            stack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-
-        guard buttons.isEmpty == false else {
-            stack.isHidden = true
-            return
-        }
-
         let spacing: CGFloat = 8
-        let estimatedButtonWidth: CGFloat = 124
-        let columns = max(
-            1,
-            min(
-                maxColumns,
-                Int((max(availableWidth, estimatedButtonWidth) + spacing) / (estimatedButtonWidth + spacing))
-            )
-        )
+        var rows: [[NSButton]] = []
+        var occupiedWidth: CGFloat = 0
+        for button in buttons {
+            let width = max(1, button.intrinsicContentSize.width)
+            if let row = rows.last,
+               row.count < maxColumns, occupiedWidth + spacing + width <= availableWidth {
+                rows[rows.count - 1].append(button)
+                occupiedWidth += spacing + width
+            } else {
+                rows.append([button])
+                occupiedWidth = width
+            }
+        }
 
-        stride(from: 0, to: buttons.count, by: columns).forEach { index in
-            let rowButtons = Array(buttons[index..<min(index + columns, buttons.count)])
+        let current = stack.arrangedSubviews.compactMap { ($0 as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSButton } }
+        stack.isHidden = rows.isEmpty
+        guard rows != current else { return }
+        for row in stack.arrangedSubviews {
+            stack.removeArrangedSubview(row)
+            row.removeFromSuperview()
+        }
+
+        for rowButtons in rows {
             let row = NSStackView()
             row.orientation = .horizontal
             row.alignment = .centerY
             row.spacing = spacing
             row.translatesAutoresizingMaskIntoConstraints = false
             rowButtons.forEach { row.addArrangedSubview($0) }
-            row.spacing = spacing
             stack.addArrangedSubview(row)
         }
-
-        stack.isHidden = false
     }
 
     private func availablePrimaryActionsWidth() -> CGFloat {
-        max(resolvedDetailContentWidth() - 48, 240)
+        max(resolvedDetailContentWidth() - 48, 0)
     }
 
     private func availableOCRActionsWidth() -> CGFloat {
-        max(resolvedDetailContentWidth() - 80, 140)
+        max(resolvedDetailContentWidth() - 80, 0)
     }
 
     private func resolvedDetailContentWidth() -> CGFloat {
@@ -891,13 +1043,9 @@ public final class ShotsBrowserWindowController: NSWindowController {
         detailContainerView?.layoutSubtreeIfNeeded()
 
         let measuredWidths: [CGFloat] = [
-            browserSplitView?.arrangedSubviews.last?.bounds.width ?? 0,
-            browserSplitView?.subviews.last?.bounds.width ?? 0,
-            detailScrollView.bounds.width,
-            detailScrollView.frame.width,
-            detailContainerView?.bounds.width ?? 0,
-            detailScrollView.contentSize.width,
             detailScrollView.contentView.bounds.width,
+            detailScrollView.bounds.width,
+            browserSplitView?.arrangedSubviews.last?.bounds.width ?? 0,
             max((window?.contentView?.bounds.width ?? Self.preferredWindowSize.width) - 260, 0)
         ]
 
@@ -1022,6 +1170,146 @@ public final class ShotsBrowserWindowController: NSWindowController {
 
             self.delegate?.shotsBrowserWindowController(self, didRequestAnnotate: shot)
         }
+    }
+
+    @objc
+    private func handleCompareSelectedShots() {
+        let shots = selectedShots().sorted { $0.createdAt < $1.createdAt }
+        guard shots.count == 2 else { return }
+        guard let first = shotStore.loadRenderedImage(for: shots[0]),
+              let second = shotStore.loadRenderedImage(for: shots[1]) else {
+            presentErrorAlert(message: "Can’t compare these shots.", detail: "One of the stored images could not be opened.")
+            return
+        }
+        comparisonWindow?.close()
+        let controller = ShotComparisonWindowController(
+            first: shots[0], image: first,
+            second: shots[1], image: second
+        )
+        controller.onClose = { [weak self] in self?.comparisonWindow = nil }
+        comparisonWindow = controller
+        controller.showWindow(nil)
+        controller.window?.center()
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc
+    private func handleOpenStorage() {
+        if let storageWindow, storageWindow.window?.isVisible == true {
+            storageWindow.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let controller = ShotStorageWindowController(store: shotStore, defaults: defaults)
+        controller.protectedIDs = { [weak self] in
+            self?.rememberDraft()
+            return self?.cleanupProtection() ?? []
+        }
+        storageWindow = controller
+        controller.present()
+    }
+
+    @objc
+    private func handleFindSensitiveText() {
+        guard redactionScanID == nil, selectedShots().count == 1, let shot = selectedShot() else { return }
+        guard !editingShotIDs().contains(shot.id) else {
+            feedbackField.stringValue = "Save or close this shot’s annotation editor before scanning."
+            return
+        }
+        redactionScanID = shot.id
+        redactButton.isEnabled = false
+        redactButton.title = "Scanning…"
+        configurePrimaryActionRows()
+        let asset = shotStore.assetURL(for: shot)
+        let version = ImageVersion(asset)
+        Task { [weak self] in
+            do {
+                let matches = try await SensitiveTextRecognition.scan(asset)
+                self?.previewRedactions(matches, for: shot, asset: asset, version: version)
+            } catch {
+                guard let self else { return }
+                self.finishRedactionScan()
+                if self.window?.isVisible == true, self.selectedShotID == shot.id {
+                    self.presentErrorAlert(message: "Couldn’t scan this shot.", detail: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private struct ImageVersion: Equatable {
+        let modificationDate: Date?
+        let byteCount: Int?
+
+        init(_ url: URL) {
+            let properties = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            modificationDate = properties?.contentModificationDate
+            byteCount = properties?.fileSize
+        }
+    }
+
+    private func previewRedactions(_ regions: [SensitiveTextRegion], for shot: Shot, asset: URL, version: ImageVersion) {
+        guard let window, window.isVisible, window.attachedSheet == nil,
+              selectedShots().count == 1, selectedShotID == shot.id else {
+            finishRedactionScan()
+            return
+        }
+        guard let current = try? shotStore.loadShot(withID: shot.id),
+              current.assetFileName == shot.assetFileName,
+              version == ImageVersion(asset),
+              !editingShotIDs().contains(shot.id),
+              let image = shotStore.loadImage(for: current) else {
+            finishRedactionScan()
+            feedbackField.stringValue = "This shot changed during scanning. Close any annotation editor and scan it again."
+            return
+        }
+        let existing = current.annotations.filter { $0.style == .redaction }
+        let suggested = regions.compactMap { $0.annotation(imageSize: image.size) }.filter { suggestion in
+            !existing.contains { $0.rect.cgRect.standardized.contains(suggestion.rect.cgRect) }
+        }
+        let warning = "Text recognition can miss sensitive details. Review the whole image and use Annotate to cover anything else."
+        guard !suggested.isEmpty else {
+            finishRedactionScan()
+            presentErrorAlert(message: "No new areas suggested.", detail: warning)
+            return
+        }
+
+        var preview = current
+        preview.annotations.append(contentsOf: suggested)
+        let imageView = NSImageView(frame: NSRect(x: 0, y: 0, width: 460, height: 280))
+        imageView.imageScaling = .scaleProportionallyUpOrDown
+        imageView.image = ShotRenderer.renderedImage(for: preview, using: image)
+        imageView.setAccessibilityLabel("Shot preview with \(suggested.count) suggested redactions applied")
+
+        let alert = NSAlert()
+        alert.messageText = "Review \(suggested.count) suggested redactions"
+        alert.informativeText = warning + "\n\nThe original image and its searchable OCR text stay in your library."
+        alert.accessoryView = imageView
+        alert.addButton(withTitle: "Apply Redactions")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.finishRedactionScan()
+            guard response == .alertFirstButtonReturn else { return }
+            guard let latest = try? self.shotStore.loadShot(withID: current.id),
+                  latest.assetFileName == current.assetFileName, latest.annotations == current.annotations,
+                  version == ImageVersion(asset), !self.editingShotIDs().contains(current.id) else {
+                self.feedbackField.stringValue = "This shot changed. Close any annotation editor and scan it again."
+                return
+            }
+            do {
+                try self.shotStore.updateAnnotations(for: current.id, to: preview.annotations)
+                self.delegate?.shotsBrowserWindowController(self, didApplyRedactionsTo: current.id)
+                self.feedbackField.stringValue = "Redactions applied. Use Annotate to review or adjust them."
+            } catch {
+                self.presentErrorAlert(message: "Couldn’t save redactions.", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    private func finishRedactionScan() {
+        redactionScanID = nil
+        redactButton.title = "Find Sensitive Text…"
+        redactButton.isEnabled = selectedShots().count == 1
+        configurePrimaryActionRows()
     }
 
     @objc
@@ -1317,6 +1605,7 @@ extension ShotsBrowserWindowController: NSTableViewDataSource, NSTableViewDelega
     }
 
     private func refreshSelectionDetail() {
+        defer { configurePrimaryActionRows() }
         rememberDraft()
         let selectedRows = tableView.selectedRowIndexes
         guard selectedRows.isEmpty == false else {

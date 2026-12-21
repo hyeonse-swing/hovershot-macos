@@ -26,8 +26,17 @@ final class FloatingShotWindowController: NSWindowController {
     private let contentView = FloatingShotContentView()
     private var imageSize: NSSize
     private var state: FloatingShotState
+    private var lastReportedState: FloatingShotState?
     private var windowObservers: [NSObjectProtocol] = []
     private var localScrollMonitor: Any?
+
+    var floatingState: FloatingShotState {
+        var snapshot = state
+        if let window {
+            snapshot.frame = ShotRect(window.frame)
+        }
+        return snapshot
+    }
 
     init(shot: Shot, image: NSImage) {
         self.shotID = shot.id
@@ -83,7 +92,8 @@ final class FloatingShotWindowController: NSWindowController {
         // AppKit can reposition a new panel onto another screen during initialization.
         // Reapply the global capture/saved frame before clamping to the panel's screen.
         panel.setFrame(initialFrame, display: false)
-        clampWindowFrameToVisibleScreen(for: panel, animated: false)
+        recoverOffscreenFrame(for: panel)
+        lastReportedState = floatingState
         refreshContextMenus()
         installWindowObservers(for: panel)
         installScrollMonitor(for: panel)
@@ -95,55 +105,44 @@ final class FloatingShotWindowController: NSWindowController {
     }
 
     func reveal() {
-        window?.setFrameAutosaveName("shot-\(shotID.uuidString)")
-        if let window {
-            clampWindowFrameToVisibleScreen(for: window, animated: false)
-        }
-        showWindow(nil)
-        window?.orderFrontRegardless()
+        guard let window else { return }
+        // ShotStore owns the frame. AppKit autosaving can restore an older
+        // position each time the same window is brought back to the front.
+        recoverOffscreenFrame(for: window)
+        window.orderFrontRegardless()
     }
 
     func update(shot: Shot, image: NSImage) {
+        let imageSizeChanged = imageSize != image.size
         imageSize = image.size
-        state = shot.floatingState
         contentView.titleField.stringValue = shot.title
         contentView.imageView.image = image
-        if let window {
+        if imageSizeChanged, let window {
             configureSizing(for: window, imageSize: image.size)
-            clampWindowFrameToVisibleScreen(for: window, animated: false)
         }
-        applyStateToWindow()
-        refreshContextMenus()
     }
 
-    func disableClickThrough() {
-        guard state.ignoresMouseEvents else {
-            return
-        }
-
-        state.ignoresMouseEvents = false
+    func setClickThrough(_ isEnabled: Bool, notify: Bool = false) {
+        guard state.ignoresMouseEvents != isEnabled else { return }
+        state.ignoresMouseEvents = isEnabled
         applyStateToWindow()
-        persistState()
         refreshContextMenus()
+        if notify {
+            persistState()
+        } else {
+            lastReportedState = floatingState
+        }
     }
 
     private func adjustOpacity(by delta: Double) {
-        state.opacity = min(max(state.opacity + delta, 0.25), 1.0)
-        applyStateToWindow()
-        persistState()
-    }
-
-    private func persistCurrentFrame() {
-        guard let frame = window?.frame else {
-            return
-        }
-
-        state.frame = ShotRect(frame)
-        persistState()
+        setOpacity(state.opacity + delta, updatesMenu: false)
     }
 
     private func persistState() {
-        onStateChange?(shotID, state)
+        let snapshot = floatingState
+        guard snapshot != lastReportedState else { return }
+        lastReportedState = snapshot
+        onStateChange?(shotID, snapshot)
     }
 
     private func applyStateToWindow() {
@@ -161,7 +160,7 @@ final class FloatingShotWindowController: NSWindowController {
         let menu = NSMenu()
         menu.addItem(withTitle: "Copy Image", action: #selector(handleCopyImage), keyEquivalent: "")
         menu.addItem(withTitle: "Export…", action: #selector(handleExport), keyEquivalent: "")
-        menu.addItem(withTitle: "Reveal in Finder", action: #selector(handleRevealInFinder), keyEquivalent: "")
+        menu.addItem(withTitle: "Reveal Original in Finder", action: #selector(handleRevealInFinder), keyEquivalent: "")
         menu.addItem(withTitle: "Annotate…", action: #selector(handleAnnotate), keyEquivalent: "")
         menu.addItem(.separator())
         let fitToScreenItem = NSMenuItem(title: "Fit to Screen", action: #selector(handleFitToScreen), keyEquivalent: "")
@@ -268,10 +267,7 @@ final class FloatingShotWindowController: NSWindowController {
                 return
             }
 
-            self.state.ignoresMouseEvents.toggle()
-            self.applyStateToWindow()
-            self.persistState()
-            self.refreshContextMenus()
+            self.setClickThrough(!self.state.ignoresMouseEvents, notify: true)
         }
     }
 
@@ -304,11 +300,15 @@ final class FloatingShotWindowController: NSWindowController {
         refreshContextMenus()
     }
 
-    private func setOpacity(_ opacity: Double) {
-        state.opacity = min(max(opacity, 0.25), 1.0)
-        applyStateToWindow()
+    private func setOpacity(_ opacity: Double, updatesMenu: Bool = true) {
+        let value = min(max(opacity, 0.25), 1.0)
+        guard value != state.opacity else { return }
+        state.opacity = value
+        window?.alphaValue = value
         persistState()
-        refreshContextMenus()
+        if updatesMenu {
+            refreshContextMenus()
+        }
     }
 
     private func makeOpacitySubmenu() -> NSMenu {
@@ -338,8 +338,8 @@ final class FloatingShotWindowController: NSWindowController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.persistCurrentFrame()
+            MainActor.assumeIsolated {
+                self?.persistState()
             }
         }
 
@@ -348,23 +348,23 @@ final class FloatingShotWindowController: NSWindowController {
             object: window,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.persistCurrentFrame()
+            MainActor.assumeIsolated {
+                self?.persistState()
             }
         }
 
-        let changeScreenObserver = center.addObserver(
-            forName: NSWindow.didChangeScreenNotification,
-            object: window,
+        let screenParametersObserver = center.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self, let window = self.window else {
                     return
                 }
 
-                self.clampWindowFrameToVisibleScreen(for: window, animated: true)
-                self.persistCurrentFrame()
+                self.recoverOffscreenFrame(for: window)
+                self.persistState()
             }
         }
 
@@ -384,7 +384,7 @@ final class FloatingShotWindowController: NSWindowController {
             }
         }
 
-        windowObservers = [moveObserver, resizeObserver, changeScreenObserver, closeObserver]
+        windowObservers = [moveObserver, resizeObserver, screenParametersObserver, closeObserver]
     }
 
     private func installScrollMonitor(for window: NSWindow) {
@@ -409,6 +409,7 @@ final class FloatingShotWindowController: NSWindowController {
     func invalidate() {
         removeScrollMonitor()
         removeWindowObservers()
+        onStateChange = nil
     }
 
     private func removeScrollMonitor() {
@@ -479,10 +480,10 @@ final class FloatingShotWindowController: NSWindowController {
         let targetFrame = Self.fitToScreenFrame(
             for: imageSize,
             anchoredAt: window.frame,
-            on: window.screen ?? Self.preferredPlacementScreen()
+            on: Self.screenForPlacement(of: window.frame)
         )
         window.setFrame(targetFrame, display: true, animate: true)
-        persistCurrentFrame()
+        persistState()
     }
 
     private func resetWindowToDefaultSize() {
@@ -492,24 +493,41 @@ final class FloatingShotWindowController: NSWindowController {
 
         let targetFrame = Self.defaultInitialFrame(for: imageSize)
         window.setFrame(targetFrame, display: true, animate: true)
-        persistCurrentFrame()
+        persistState()
     }
 
-    private func clampWindowFrameToVisibleScreen(for window: NSWindow, animated: Bool) {
+    private func recoverOffscreenFrame(for window: NSWindow) {
+        // Respect a user's position near an edge or across two displays.
+        // Recover a disconnected display only when the window is effectively out of reach.
+        let frame = window.frame
+        guard !NSScreen.screens.contains(where: { screen in
+            let visiblePortion = frame.intersection(screen.visibleFrame)
+            return visiblePortion.width >= min(48, frame.width)
+                && visiblePortion.height >= min(48, frame.height)
+        }) else { return }
+
         let fittedFrame = Self.fittedFrame(
-            for: imageSize,
-            from: window.frame,
-            on: window.screen ?? Self.preferredPlacementScreen()
+            from: frame,
+            on: Self.screenForPlacement(of: frame)
         )
-        guard window.frame.integral != fittedFrame.integral else {
+        guard frame.integral != fittedFrame.integral else {
             return
         }
 
-        window.setFrame(fittedFrame, display: true, animate: animated)
+        window.setFrame(fittedFrame, display: true)
+    }
+
+    private static func screenForPlacement(of frame: CGRect) -> NSScreen? {
+        // NSWindow.screen can lag behind the window's position during a move.
+        let overlap = NSScreen.screens.compactMap { screen -> (NSScreen, CGFloat)? in
+            let intersection = screen.visibleFrame.intersection(frame)
+            guard !intersection.isEmpty else { return nil }
+            return (screen, intersection.width * intersection.height)
+        }
+        return overlap.max { $0.1 < $1.1 }?.0 ?? preferredPlacementScreen()
     }
 
     private static func fittedFrame(
-        for imageSize: NSSize,
         from currentFrame: CGRect,
         on screen: NSScreen?
     ) -> CGRect {
