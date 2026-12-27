@@ -56,7 +56,7 @@ final class WindowPicker {
 
     private func actionTitle(for purpose: String) -> String {
         if purpose.localizedCaseInsensitiveContains("record") {
-            return "Record"
+            return "Continue"
         }
 
         return "Capture"

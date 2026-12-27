@@ -32,7 +32,7 @@ Download the latest packaged `.zip` from [GitHub Releases](https://github.com/hy
 
 ## In this source build
 
-- **Find Sensitive Text…** suggests opaque masks for email addresses, phone numbers and possible card numbers. Review the preview before applying. OCR can miss details. The original and searchable text remain in the library.
+- **Find Sensitive Text…** suggests opaque masks for email addresses, phone numbers and possible card numbers. Review the preview before applying. OCR can miss details. Applying masks clears searchable text. Use **Replace Original with Redacted Image** in More Actions to replace the stored original after reviewing the masks.
 - Select two shots and choose **Compare Shots…** for a side-by-side view. Equal pixel dimensions also enable a difference image.
 - **Storage…** shows image usage and previews recoverable cleanup. Automatic cleanup is off by default. See the [user guide](docs/user-guide.md) for exclusions and recovery.
 - GIF export offers a size limit, target frame rate and estimated file size. Video trims use the chosen MOV or MP4 extension and replace the destination only after encoding succeeds.
@@ -95,6 +95,6 @@ This keeps one source of truth for code, one tested binary for users, and bundle
 
 ## Notes
 
-- This build is locally signed for testing and development.
-- For broader distribution, the next step is `Developer ID signing + notarization`.
+- The build uses an ad-hoc signature unless you set `HOVERSHOT_CODESIGN_IDENTITY` to an explicit identity. It never selects the first signing key from the keychain.
+- For a public notarized build, select your personal `Developer ID Application: …` identity. The script enables the hardened runtime and adds a timestamp. Submit with Apple’s notary service, staple the ticket to the app, then make the final ZIP and checksum from that app. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 - The source code in this repository is licensed under the MIT License.

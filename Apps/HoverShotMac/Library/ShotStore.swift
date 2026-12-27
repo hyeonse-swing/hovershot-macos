@@ -6,9 +6,18 @@ public extension Notification.Name {
 }
 
 public final class ShotStore {
-    public enum StoreError: Error {
+    public enum StoreError: LocalizedError {
         case missingImageData
         case shotNotFound(UUID)
+        case invalidRedactionTarget
+
+        public var errorDescription: String? {
+            switch self {
+            case .missingImageData: "The source image could not be read or encoded."
+            case .shotNotFound: "The shot could not be found."
+            case .invalidRedactionTarget: "The shot needs a valid mask and a regular library image file."
+            }
+        }
     }
 
     private let fileManager: FileManager
@@ -50,7 +59,13 @@ public final class ShotStore {
         }
 
         let data = try Data(contentsOf: metadataURL)
-        let shots = try decoder.decode([Shot].self, from: data)
+        let stored = try decoder.decode([Shot].self, from: data)
+        let shots = stored.map(Self.privacyProtected)
+        if shots != stored {
+            // Older builds kept OCR under redactions. Never display it again,
+            // even if a read-only store prevents writing the migration.
+            try? writeMetadata(shots: shots)
+        }
         return shots.sorted { $0.createdAt < $1.createdAt }
     }
 
@@ -82,8 +97,18 @@ public final class ShotStore {
 
     private func writeMetadata(shots: [Shot]) throws {
         try prepareStorage()
-        let data = try encoder.encode(shots.sorted { $0.createdAt < $1.createdAt })
+        let protected = shots.map(Self.privacyProtected)
+        let data = try encoder.encode(protected.sorted { $0.createdAt < $1.createdAt })
         try data.write(to: metadataURL, options: .atomic)
+    }
+
+    private static func privacyProtected(_ shot: Shot) -> Shot {
+        var shot = shot
+        if shot.discardsRecognizedText || shot.hasCommittedRedactions || shot.annotations.contains(where: { $0.style == .redaction }) {
+            shot.discardsRecognizedText = true
+            shot.recognizedText = nil
+        }
+        return shot
     }
 
     public func assetURL(for shot: Shot) -> URL {
@@ -201,6 +226,45 @@ public final class ShotStore {
 
         shots[index].recognizedText = recognizedText
         try save(shots: shots)
+    }
+
+    public func removeRecognizedText(for shotID: UUID) throws {
+        var shot = try loadShot(withID: shotID)
+        shot.discardsRecognizedText = true
+        try upsert(shot)
+    }
+
+    public func commitRedactions(for shotID: UUID) throws {
+        var shot = try loadShot(withID: shotID)
+        let target = assetURL(for: shot)
+        guard shot.assetFileName == "\(shot.id.uuidString.lowercased()).png" else {
+            throw StoreError.invalidRedactionTarget
+        }
+        let values = try target.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        guard values.isSymbolicLink == false, values.isRegularFile == true else {
+            throw StoreError.invalidRedactionTarget
+        }
+        guard let original = loadImage(for: shot) else { throw StoreError.missingImageData }
+
+        var masked = shot
+        masked.annotations = shot.annotations.filter { $0.style == .redaction }
+        let bounds = CGRect(origin: .zero, size: original.size)
+        guard !masked.annotations.isEmpty, masked.annotations.allSatisfy({ annotation in
+            let rect = annotation.rect
+            return [rect.x, rect.y, rect.width, rect.height].allSatisfy(\.isFinite)
+                && !rect.cgRect.intersection(bounds).isNull
+                && !rect.cgRect.intersection(bounds).isEmpty
+        }) else { throw StoreError.invalidRedactionTarget }
+        let rendered = ShotRenderer.renderedImage(for: masked, using: original)
+        guard let png = pngData(from: rendered) else { throw StoreError.missingImageData }
+
+        // Suppress OCR before replacing the asset. A failed asset write leaves
+        // the original, editable masks, and the option to try again.
+        try removeRecognizedText(for: shotID)
+        try png.write(to: target, options: .atomic)
+        shot.discardsRecognizedText = true
+        shot.hasCommittedRedactions = true
+        try upsert(shot)
     }
 
     public func updateAnnotations(for shotID: UUID, to annotations: [ShotAnnotation]) throws {

@@ -60,6 +60,19 @@ public enum RecordingError: LocalizedError, Equatable {
     }
 }
 
+struct RecordingAudioOptions {
+    var systemAudio = false
+    var microphone = false
+
+    func apply(to configuration: SCStreamConfiguration, microphoneAuthorized: Bool) {
+        configuration.capturesAudio = systemAudio
+        configuration.excludesCurrentProcessAudio = true
+        if #available(macOS 15.0, *) {
+            configuration.captureMicrophone = microphone && microphoneAuthorized
+        }
+    }
+}
+
 @MainActor
 public final class RecordingService: NSObject {
     public var onStateChange: ((RecordingState) -> Void)?
@@ -138,7 +151,12 @@ public final class RecordingService: NSObject {
             switch result {
             case let .success(area):
                 Task {
-                    await self.startRecording(area: area, startID: startID, completion: completion)
+                    guard let audio = self.chooseAudio(confirming: "Start Recording") else {
+                        self.failStart(startID, restoring: nil)
+                        completion(.failure(RecordingError.selectionCancelled))
+                        return
+                    }
+                    await self.startRecording(area: area, audio: audio, startID: startID, completion: completion)
                 }
             case let .failure(error):
                 self.failStart(startID, restoring: nil)
@@ -194,7 +212,10 @@ public final class RecordingService: NSObject {
                     throw RecordingError.windowSelectionCancelled
                 }
 
-                await startRecording(window: selectedWindow, startID: startID, completion: completion)
+                guard let audio = chooseAudio(confirming: "Start Recording") else {
+                    throw RecordingError.windowSelectionCancelled
+                }
+                await startRecording(window: selectedWindow, audio: audio, startID: startID, completion: completion)
             } catch {
                 failStart(startID, restoring: nil)
                 completion(.failure(error))
@@ -315,7 +336,16 @@ public final class RecordingService: NSObject {
             return
         }
         Task {
+            guard let audio = chooseAudio(confirming: "Resume Recording") else {
+                failStart(startID, restoring: resumeContext)
+                completion(.failure(RecordingError.selectionCancelled))
+                return
+            }
             do {
+                audio.apply(
+                    to: resumeContext.configuration,
+                    microphoneAuthorized: permissionService.currentSnapshot().microphone == .authorized
+                )
                 let outputURL = try outputURL(
                     for: resumeContext.outputPrefix,
                     segmentIndex: resumeContext.nextSegmentIndex
@@ -376,6 +406,7 @@ public final class RecordingService: NSObject {
 
     private func startRecording(
         area: CaptureArea,
+        audio: RecordingAudioOptions,
         startID: UUID,
         completion: @escaping (Result<Void, Error>) -> Void
     ) async {
@@ -400,6 +431,10 @@ public final class RecordingService: NSObject {
                 exceptingWindows: []
             )
             let configuration = makeAreaStreamConfiguration(for: area, displayID: area.displayID)
+            audio.apply(
+                to: configuration,
+                microphoneAuthorized: permissionService.currentSnapshot().microphone == .authorized
+            )
             let outputPrefix = "Area Recording"
             let outputURL = try outputURL(for: outputPrefix, segmentIndex: 1)
             try await beginRecording(
@@ -419,6 +454,7 @@ public final class RecordingService: NSObject {
 
     private func startRecording(
         window: SCWindow,
+        audio: RecordingAudioOptions,
         startID: UUID,
         completion: @escaping (Result<Void, Error>) -> Void
     ) async {
@@ -432,6 +468,10 @@ public final class RecordingService: NSObject {
             let filter = SCContentFilter(desktopIndependentWindow: window)
             let contentInfo = SCShareableContent.info(for: filter)
             let configuration = makeWindowStreamConfiguration(contentInfo: contentInfo)
+            audio.apply(
+                to: configuration,
+                microphoneAuthorized: permissionService.currentSnapshot().microphone == .authorized
+            )
             let prefix = [
                 window.owningApplication?.applicationName ?? "Window",
                 sanitizedWindowTitle(window.title)
@@ -604,17 +644,42 @@ public final class RecordingService: NSObject {
         return configuration
     }
 
+    private func chooseAudio(confirming action: String) -> RecordingAudioOptions? {
+        let system = NSButton(checkboxWithTitle: "Include system audio", target: nil, action: nil)
+        let microphone = NSButton(checkboxWithTitle: "Include microphone", target: nil, action: nil)
+        system.state = .off
+        microphone.state = .off
+        microphone.isEnabled = permissionService.currentSnapshot().microphone == .authorized
+
+        let options = NSStackView(views: [system, microphone])
+        options.orientation = .vertical
+        options.alignment = .leading
+        options.spacing = 8
+        options.frame.size = options.fittingSize
+
+        let alert = NSAlert()
+        alert.messageText = action + "?"
+        alert.informativeText = microphone.isEnabled
+            ? "This segment is silent unless you select an audio source."
+            : "This segment is silent unless you select system audio. To include your microphone, grant access from the HoverShot menu first."
+        alert.accessoryView = options
+        alert.addButton(withTitle: action)
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return RecordingAudioOptions(
+            systemAudio: system.state == .on,
+            microphone: microphone.isEnabled && microphone.state == .on
+        )
+    }
+
     private func makeBaseStreamConfiguration() -> SCStreamConfiguration {
         let configuration = SCStreamConfiguration()
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.showsCursor = true
         configuration.queueDepth = 6
-        configuration.capturesAudio = true
-        configuration.excludesCurrentProcessAudio = true
-
         if #available(macOS 15.0, *) {
             configuration.showMouseClicks = true
-            configuration.captureMicrophone = permissionService.currentSnapshot().microphone == .authorized
         }
 
         return configuration

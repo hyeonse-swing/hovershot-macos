@@ -1,8 +1,31 @@
 import Foundation
+import ScreenCaptureKit
 import XCTest
 @testable import Capture
 
 final class RecordingLifecycleTests: XCTestCase {
+    @MainActor
+    func testAudioStartsOffAndRequiresSelectionAndMicrophonePermission() throws {
+        guard #available(macOS 15.0, *) else { throw XCTSkip("Microphone capture requires macOS 15") }
+        let configuration = SCStreamConfiguration()
+        let both = RecordingAudioOptions(systemAudio: true, microphone: true)
+        both.apply(to: configuration, microphoneAuthorized: true)
+        XCTAssertTrue(configuration.capturesAudio)
+        XCTAssertTrue(configuration.captureMicrophone)
+
+        RecordingAudioOptions().apply(to: configuration, microphoneAuthorized: true)
+        XCTAssertFalse(configuration.capturesAudio)
+        XCTAssertFalse(configuration.captureMicrophone)
+
+        both.apply(to: configuration, microphoneAuthorized: false)
+        XCTAssertTrue(configuration.capturesAudio)
+        XCTAssertFalse(configuration.captureMicrophone)
+
+        RecordingAudioOptions(microphone: true).apply(to: configuration, microphoneAuthorized: true)
+        XCTAssertFalse(configuration.capturesAudio)
+        XCTAssertTrue(configuration.captureMicrophone)
+    }
+
     func testNewStartIsReservedThroughPreparationAndActiveSession() throws {
         var lifecycle = RecordingLifecycle<String>()
         let startID = try XCTUnwrap(lifecycle.reserveNewStart())

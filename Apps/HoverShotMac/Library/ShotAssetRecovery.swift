@@ -13,6 +13,7 @@ public enum ShotAssetRecovery {
         case unreadablePNG
         case pixelSizeMismatch
         case redactionOutsideImage
+        case committedRedactions
 
         public var errorDescription: String? {
             switch self {
@@ -30,6 +31,8 @@ public enum ShotAssetRecovery {
                 return "The PNG does not have the expected pixel dimensions. Choose the original image."
             case .redactionOutsideImage:
                 return "A saved redaction does not fit inside this PNG. Choose the original image with the same crop and size."
+            case .committedRedactions:
+                return "This shot had permanent redactions. Import a separately verified redacted copy as a new shot."
             }
         }
     }
@@ -120,6 +123,7 @@ public enum ShotAssetRecovery {
     }
 
     private static func canonicalFilename(for shot: Shot) throws -> String {
+        guard !shot.hasCommittedRedactions else { throw Failure.committedRedactions }
         let expected = "\(shot.id.uuidString.lowercased()).png"
         guard shot.assetFileName == expected else { throw Failure.invalidAssetName }
         return expected

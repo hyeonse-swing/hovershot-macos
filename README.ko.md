@@ -12,7 +12,7 @@
 
 ## 이번 소스 빌드에서 쓸 수 있는 기능
 
-- **Find Sensitive Text…**가 이 Mac에서 이메일·전화번호·카드번호로 보이는 영역을 찾습니다. 미리보기를 확인한 후 가림을 적용합니다. 인식이 누락될 수 있고 원본과 검색용 OCR 텍스트는 보관됩니다.
+- **Find Sensitive Text…**가 이 Mac에서 이메일·전화번호·카드번호로 보이는 영역을 찾습니다. 미리보기를 확인한 후 가림을 적용합니다. 인식이 누락될 수 있습니다. 가림을 적용하면 검색용 OCR 텍스트가 삭제됩니다. 저장된 원본까지 교체하려면 더보기 메뉴의 `Replace Original with Redacted Image…`를 선택합니다.
 - 두 샷을 선택해 **Compare Shots…**를 누르면 나란히 볼 수 있습니다. 픽셀 크기가 같으면 차이도 볼 수 있습니다.
 - **Storage…**에서 이미지 용량과 정리 대상을 확인합니다. 자동 정리는 기본으로 꺼져 있습니다. 제외 기준과 복원 방법은 [사용 안내](docs/user-guide.ko.md)에 있습니다.
 - GIF를 저장할 때 최대 크기와 목표 FPS를 지정하고 예상 용량을 확인합니다. 트림은 선택한 MOV·MP4 형식으로 인코딩에 성공한 뒤 저장합니다.
@@ -107,5 +107,5 @@ open dist/HoverShot.app
 ## 참고
 
 - 현재 빌드는 로컬 서명 기준으로 테스트/개발 용도에 맞춰져 있습니다.
-- 외부 배포까지 고려하면 다음 단계는 `Developer ID 서명 + notarization`입니다.
+- 기본 빌드는 임시 서명을 사용합니다. 공증해서 배포하려면 `HOVERSHOT_CODESIGN_IDENTITY`에 개인 Developer ID Application 인증서를 명시하세요. [Apple 공증 안내](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 - 이 저장소의 소스 코드는 MIT License로 공개합니다.

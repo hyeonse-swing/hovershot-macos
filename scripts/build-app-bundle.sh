@@ -7,7 +7,7 @@ CONFIGURATION="${1:-debug}"
 APP_NAME="HoverShot"
 EXECUTABLE_NAME="HoverShotMac"
 BUNDLE_ID="app.hovershot.mac"
-VERSION="0.3.0"
+VERSION="0.3.1"
 ICON_SCRIPT="$ROOT_DIR/scripts/generate-app-icon.swift"
 cd "$ROOT_DIR"
 SWIFT_BUILD_OPTIONS=()
@@ -29,26 +29,11 @@ INFO_PLIST="$CONTENTS_DIR/Info.plist"
 GENERATED_RESOURCES_DIR="$ROOT_DIR/.build/generated-resources"
 ICON_PATH="$GENERATED_RESOURCES_DIR/${APP_NAME}.icns"
 ICON_PREVIEW_PATH="$GENERATED_RESOURCES_DIR/${APP_NAME}-icon-preview.png"
-PREFERRED_SIGN_IDENTITY="HoverShot Local Development"
-SIGN_IDENTITY="${HOVERSHOT_CODESIGN_IDENTITY:-${CODE_SIGN_IDENTITY:-}}"
+SIGN_IDENTITY="${HOVERSHOT_CODESIGN_IDENTITY:--}"
 
 if [[ ! -x "$EXECUTABLE_PATH" ]]; then
   echo "Expected executable not found at $EXECUTABLE_PATH" >&2
   exit 1
-fi
-
-if [[ -z "$SIGN_IDENTITY" ]]; then
-  if security find-identity -v -p codesigning 2>/dev/null | grep -F "\"$PREFERRED_SIGN_IDENTITY\"" >/dev/null; then
-    SIGN_IDENTITY="$PREFERRED_SIGN_IDENTITY"
-  fi
-fi
-
-if [[ -z "$SIGN_IDENTITY" ]]; then
-  AVAILABLE_IDENTITIES="$(
-    security find-identity -v -p codesigning 2>/dev/null \
-      | sed -n 's/.*"\(.*\)"/\1/p'
-  )"
-  SIGN_IDENTITY="$(printf '%s\n' "$AVAILABLE_IDENTITIES" | head -n 1 | tr -d '\r')"
 fi
 
 mkdir -p "$APP_BUNDLE"
@@ -90,7 +75,7 @@ cat > "$INFO_PLIST" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>6</string>
+  <string>7</string>
   <key>LSMinimumSystemVersion</key>
   <string>14.0</string>
   <key>LSUIElement</key>
@@ -107,15 +92,13 @@ cat > "$INFO_PLIST" <<PLIST
 </plist>
 PLIST
 
-if [[ -n "$SIGN_IDENTITY" ]]; then
-  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
-  echo "Signed app bundle with identity:"
-  echo "$SIGN_IDENTITY"
-else
-  codesign --force --deep --sign - "$APP_BUNDLE"
-  echo "Warning: no valid codesigning identity was found."
-  echo "The app was signed ad hoc, so macOS privacy permissions such as Screen Recording may reset after each rebuild."
-  echo "Set HOVERSHOT_CODESIGN_IDENTITY or CODE_SIGN_IDENTITY to a stable signing identity to keep permissions across builds."
+SIGN_OPTIONS=()
+if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+  SIGN_OPTIONS=(--options runtime --timestamp)
+fi
+codesign --force "${SIGN_OPTIONS[@]}" --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "App signed ad hoc. Public notarization requires an explicit personal Developer ID Application identity."
 fi
 
 codesign --verify --deep --strict "$APP_BUNDLE"

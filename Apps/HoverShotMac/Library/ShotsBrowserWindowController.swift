@@ -141,6 +141,8 @@ public final class ShotsBrowserWindowController: NSWindowController {
     private let storageButton = NSButton(title: "Storage…", target: nil, action: nil)
     private let moreActionsButton = NSPopUpButton(frame: .zero, pullsDown: true)
     private let revealItem = NSMenuItem(title: "Show Original", action: nil, keyEquivalent: "")
+    private let removeOCRItem = NSMenuItem(title: "Remove Searchable Text…", action: nil, keyEquivalent: "")
+    private let commitRedactionsItem = NSMenuItem(title: "Replace Original with Redacted Image…", action: nil, keyEquivalent: "")
     private let deleteItem = NSMenuItem(title: "Delete", action: nil, keyEquivalent: "")
     private let emptyLabel = NSTextField(labelWithString: "No shots match the current filter.")
     private let resultCountField = NSTextField(labelWithString: "")
@@ -700,12 +702,18 @@ public final class ShotsBrowserWindowController: NSWindowController {
         menu.addItem(NSMenuItem(title: "More Actions", action: nil, keyEquivalent: ""))
         revealItem.target = self
         revealItem.action = #selector(handleRevealSelectedShot)
-        revealItem.toolTip = "Show the original image in Finder. The original keeps its unredacted content."
+        revealItem.toolTip = "Show the original stored image in Finder. It may contain content hidden by editable masks."
+        removeOCRItem.target = self
+        removeOCRItem.action = #selector(handleRemoveOCR)
+        commitRedactionsItem.target = self
+        commitRedactionsItem.action = #selector(handleCommitRedactions)
         deleteItem.target = self
         deleteItem.action = #selector(handleDeleteSelectedShot)
         let refreshItem = NSMenuItem(title: "Refresh", action: #selector(handleRefresh), keyEquivalent: "")
         refreshItem.target = self
         menu.addItem(revealItem)
+        menu.addItem(removeOCRItem)
+        menu.addItem(commitRedactionsItem)
         menu.addItem(refreshItem)
         menu.addItem(.separator())
         menu.addItem(deleteItem)
@@ -843,6 +851,8 @@ public final class ShotsBrowserWindowController: NSWindowController {
         copyButton.isEnabled = enabled
         exportButton.isEnabled = enabled
         revealItem.isEnabled = enabled
+        removeOCRItem.isEnabled = enabled && selectedShot()?.recognizedText?.isEmpty == false
+        commitRedactionsItem.isEnabled = enabled && selectedShot()?.annotations.contains(where: { $0.style == .redaction }) == true
         deleteItem.isEnabled = enabled
         favoriteButton.isEnabled = enabled
         tagsField.isEnabled = enabled
@@ -1281,7 +1291,7 @@ public final class ShotsBrowserWindowController: NSWindowController {
 
         let alert = NSAlert()
         alert.messageText = "Review \(suggested.count) suggested redactions"
-        alert.informativeText = warning + "\n\nThe original image and its searchable OCR text stay in your library."
+        alert.informativeText = warning + "\n\nApplying masks removes searchable text. To replace the original stored image, use More Actions → Replace Original with Redacted Image."
         alert.accessoryView = imageView
         alert.addButton(withTitle: "Apply Redactions")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
@@ -1298,7 +1308,7 @@ public final class ShotsBrowserWindowController: NSWindowController {
             do {
                 try self.shotStore.updateAnnotations(for: current.id, to: preview.annotations)
                 self.delegate?.shotsBrowserWindowController(self, didApplyRedactionsTo: current.id)
-                self.feedbackField.stringValue = "Redactions applied. Use Annotate to review or adjust them."
+                self.feedbackField.stringValue = "Masks applied and searchable text removed. The stored original is unchanged."
             } catch {
                 self.presentErrorAlert(message: "Couldn’t save redactions.", detail: error.localizedDescription)
             }
@@ -1348,6 +1358,58 @@ public final class ShotsBrowserWindowController: NSWindowController {
                 try self.delegate?.shotsBrowserWindowController(self, didRequestExport: shot)
             } catch {
                 self.presentErrorAlert(message: "Failed to export shot.", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    @objc
+    private func handleRemoveOCR() {
+        guard let shot = selectedShot(), let window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "Remove searchable text?"
+        alert.informativeText = "HoverShot will delete the text it stored for this shot. The image itself is unchanged."
+        alert.addButton(withTitle: "Remove Text")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self else { return }
+            do {
+                try self.shotStore.removeRecognizedText(for: shot.id)
+                self.reloadShots()
+                self.feedbackField.stringValue = "Searchable text removed."
+            } catch {
+                self.presentErrorAlert(message: "Couldn’t remove searchable text.", detail: error.localizedDescription)
+            }
+        }
+    }
+
+    @objc
+    private func handleCommitRedactions() {
+        guard let shot = selectedShot(), let window, window.attachedSheet == nil else { return }
+        guard !editingShotIDs().contains(shot.id) else {
+            feedbackField.stringValue = "Close the annotation editor before replacing the original."
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Replace the stored original?"
+        alert.informativeText = "Review the whole preview first. HoverShot will permanently cover the masked pixels in its stored image and delete its searchable text. This cannot be undone in HoverShot. Copies, backups, notes, and previously shared data are unaffected."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Replace Original").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertSecondButtonReturn, let self else { return }
+            guard self.selectedShotID == shot.id, !self.editingShotIDs().contains(shot.id),
+                  let current = try? self.shotStore.loadShot(withID: shot.id),
+                  current.annotations == shot.annotations else {
+                self.feedbackField.stringValue = "This shot changed. Review its masks and try again."
+                return
+            }
+            do {
+                try self.shotStore.commitRedactions(for: shot.id)
+                self.delegate?.shotsBrowserWindowController(self, didApplyRedactionsTo: shot.id)
+                self.reloadShots()
+                self.feedbackField.stringValue = "Stored image replaced. Searchable text removed."
+            } catch {
+                self.presentErrorAlert(message: "Couldn’t finish replacing the original.", detail: error.localizedDescription)
             }
         }
     }

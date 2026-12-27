@@ -129,6 +129,8 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         case createdAt
         case assetFileName
         case recognizedText
+        case discardsRecognizedText
+        case hasCommittedRedactions
         case annotations
         case floatingState
         case notes
@@ -142,6 +144,8 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
     public var createdAt: Date
     public var assetFileName: String
     public var recognizedText: String?
+    public var discardsRecognizedText: Bool
+    public var hasCommittedRedactions: Bool
     public var annotations: [ShotAnnotation]
     public var floatingState: FloatingShotState
     public var notes: String?
@@ -160,13 +164,17 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         notes: String? = nil,
         tags: [String] = [],
         isFavorite: Bool = false,
-        isProtectedFromCleanup: Bool = false
+        isProtectedFromCleanup: Bool = false,
+        discardsRecognizedText: Bool = false,
+        hasCommittedRedactions: Bool = false
     ) {
         self.id = id
         self.title = title
         self.createdAt = createdAt
         self.assetFileName = assetFileName
         self.recognizedText = recognizedText
+        self.discardsRecognizedText = discardsRecognizedText
+        self.hasCommittedRedactions = hasCommittedRedactions
         self.annotations = annotations
         self.floatingState = floatingState
         self.notes = notes
@@ -182,6 +190,8 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         assetFileName = try container.decode(String.self, forKey: .assetFileName)
         recognizedText = try container.decodeIfPresent(String.self, forKey: .recognizedText)
+        discardsRecognizedText = try container.decodeIfPresent(Bool.self, forKey: .discardsRecognizedText) ?? false
+        hasCommittedRedactions = try container.decodeIfPresent(Bool.self, forKey: .hasCommittedRedactions) ?? false
         annotations = try container.decodeIfPresent([ShotAnnotation].self, forKey: .annotations) ?? []
         floatingState = try container.decode(FloatingShotState.self, forKey: .floatingState)
         notes = try container.decodeIfPresent(String.self, forKey: .notes)
@@ -197,6 +207,8 @@ public struct Shot: Identifiable, Codable, Equatable, Sendable {
         try container.encode(createdAt, forKey: .createdAt)
         try container.encode(assetFileName, forKey: .assetFileName)
         try container.encodeIfPresent(recognizedText, forKey: .recognizedText)
+        if discardsRecognizedText { try container.encode(true, forKey: .discardsRecognizedText) }
+        if hasCommittedRedactions { try container.encode(true, forKey: .hasCommittedRedactions) }
         try container.encode(annotations, forKey: .annotations)
         try container.encode(floatingState, forKey: .floatingState)
         try container.encodeIfPresent(notes, forKey: .notes)

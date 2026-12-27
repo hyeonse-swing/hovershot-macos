@@ -7,6 +7,74 @@ import Library
 
 final class ExportSafetyTests: XCTestCase {
     @MainActor
+    func testCommittedMasksReplaceStoredPixelsAndClearSearchableText() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ShotStore(baseDirectoryURL: directory, notificationCenter: NotificationCenter())
+        let image = NSImage(size: NSSize(width: 32, height: 16))
+        image.lockFocus()
+        NSColor.white.setFill()
+        NSRect(origin: .zero, size: image.size).fill()
+        image.unlockFocus()
+        let shot = try store.createShot(image: image, title: "Fixture", recognizedText: "synthetic OCR marker")
+        let asset = store.assetURL(for: shot)
+        let original = try Data(contentsOf: asset)
+        let mask = ShotAnnotation(style: .redaction, rect: ShotRect(x: 0, y: 0, width: 16, height: 16))
+
+        try store.updateAnnotations(for: shot.id, to: [mask])
+        XCTAssertNil(try store.loadShot(withID: shot.id).recognizedText)
+        XCTAssertEqual(try Data(contentsOf: asset), original)
+        try store.commitRedactions(for: shot.id)
+        try store.updateAnnotations(for: shot.id, to: [])
+        try store.updateRecognizedText(for: shot.id, to: "late OCR result")
+
+        let stored = try store.loadShot(withID: shot.id)
+        XCTAssertTrue(stored.hasCommittedRedactions)
+        XCTAssertTrue(stored.discardsRecognizedText)
+        XCTAssertNil(stored.recognizedText)
+        XCTAssertTrue(stored.annotations.isEmpty)
+        XCTAssertNotEqual(try Data(contentsOf: asset), original)
+        let rawImage = try XCTUnwrap(NSImage(contentsOf: asset))
+        let bitmap = try XCTUnwrap(rawImage.representations.first as? NSBitmapImageRep)
+        XCTAssertLessThan(try XCTUnwrap(bitmap.colorAt(x: 1, y: 1)?.redComponent), 0.01)
+        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide - 1, y: 1)?.redComponent), 0.98)
+
+        let metadataURL = directory.appendingPathComponent("shots.json")
+        XCTAssertFalse(try String(contentsOf: metadataURL, encoding: .utf8).contains("OCR"))
+        let recoveryCopy = directory.appendingPathComponent("old.png")
+        try original.write(to: recoveryCopy)
+        try FileManager.default.removeItem(at: asset)
+        XCTAssertThrowsError(try ShotAssetRecovery.restore(from: recoveryCopy, for: shot.id, in: store)) {
+            XCTAssertEqual($0 as? ShotAssetRecovery.Failure, .committedRedactions)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: asset.path))
+    }
+
+    @MainActor
+    func testReadMigratesOCRKeptByAnOlderBuildUnderAMask() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ShotStore(baseDirectoryURL: directory, notificationCenter: NotificationCenter())
+        let old = Shot(
+            title: "Legacy", assetFileName: "legacy.png", recognizedText: "synthetic OCR marker",
+            annotations: [ShotAnnotation(style: .redaction, rect: ShotRect(x: 0, y: 0, width: 2, height: 2))]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let metadataURL = directory.appendingPathComponent("shots.json")
+        try encoder.encode([old]).write(to: metadataURL)
+
+        let loaded = try store.loadShot(withID: old.id)
+        XCTAssertTrue(loaded.discardsRecognizedText)
+        XCTAssertNil(loaded.recognizedText)
+        XCTAssertFalse(try String(contentsOf: metadataURL, encoding: .utf8).contains("synthetic OCR marker"))
+
+        try store.updateAnnotations(for: old.id, to: [])
+        try store.updateRecognizedText(for: old.id, to: "late result")
+        XCTAssertNil(try store.loadShot(withID: old.id).recognizedText)
+    }
+
+    @MainActor
     func testDragPNGRedactionCoversEdgesAndHasNoSourceContrast() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

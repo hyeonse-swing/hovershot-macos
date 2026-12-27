@@ -279,7 +279,8 @@ final class AppCoordinator: NSObject {
 
     private func resumeRecording() {
         recordingService.resumeRecording { [weak self] result in
-            if case let .failure(error) = result {
+            if case let .failure(error) = result,
+               (error as? RecordingError) != .selectionCancelled {
                 self?.presentErrorAlert(message: "Could not resume recording.", detail: error.localizedDescription)
             }
         }
@@ -315,10 +316,23 @@ final class AppCoordinator: NSObject {
     private func revealShotInFinder(withID shotID: UUID) {
         do {
             let shot = try shotStore.loadShot(withID: shotID)
-            exportService.revealInFinder(for: shot)
+            revealStoredImage(for: shot)
         } catch {
             presentErrorAlert(message: "Failed to reveal shot.", detail: error.localizedDescription)
         }
+    }
+
+    private func revealStoredImage(for shot: Shot) {
+        if shot.annotations.contains(where: { $0.style == .redaction }) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Show the stored image in Finder?"
+            alert.informativeText = "Editable masks may hide information that is still in the stored image. Use Copy or Export to share a masked image."
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            alert.addButton(withTitle: "Show in Finder")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        exportService.revealInFinder(for: shot)
     }
 
     private func dragFileURL(for shotID: UUID) -> URL? {
@@ -827,7 +841,7 @@ extension AppCoordinator: ShotsBrowserWindowControllerDelegate {
         do {
             let current = try shotStore.loadShot(withID: shot.id)
             if try ShotAssetRecovery.hasOriginal(for: current, in: shotStore) {
-                exportService.revealInFinder(for: current)
+                revealStoredImage(for: current)
                 return
             }
 
@@ -836,7 +850,7 @@ extension AppCoordinator: ShotsBrowserWindowControllerDelegate {
             let restored = try ShotAssetRecovery.restore(from: source, for: current.id, in: shotStore)
             controller.reloadShots()
             floatingWindowCoordinator.refreshShotIfPresented(withID: restored.id)
-            exportService.revealInFinder(for: restored)
+            revealStoredImage(for: restored)
         } catch {
             presentErrorAlert(message: "Could not open the original.", detail: error.localizedDescription)
         }

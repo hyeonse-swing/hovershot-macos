@@ -25,15 +25,7 @@ It lets you:
 
 ### If macOS Blocks The App
 
-Because the current build is locally signed and not notarized:
-1. right-click `HoverShot.app`
-2. choose `Open`
-3. confirm that you want to open it
-
-If that still fails:
-1. open `System Settings > Privacy & Security`
-2. allow the blocked app
-3. launch it again
+Compare the ZIP’s SHA-256 with the checksum published with the release. macOS may block an ad-hoc build. If you cannot authenticate where it came from, leave Gatekeeper enabled and obtain a verified build.
 
 ### Required Permissions
 
@@ -150,7 +142,9 @@ You can:
 
 Select a shot and choose `Find Sensitive Text…`. Apple Vision runs on this Mac to find likely email addresses, phone numbers and possible card numbers. Inspect the preview before choosing `Apply Redactions`. OCR can miss details. Use `Annotate` and `Redact` to cover anything else.
 
-Copy and export produce an image with opaque masks. **The original PNG and searchable text remain in the library.** `More Actions → Show Original` reveals the unmasked original. If the image is missing, use the same command to locate the original PNG from a backup. Check the masks again after recovery. To remove a missing entry, use `More Actions → Delete`.
+Copy and export render the opaque masks. Applying masks also clears searchable text for that shot. You can clear searchable text without changing the image via `More Actions → Remove Searchable Text…`.
+
+Review the preview, then use `More Actions → Replace Original with Redacted Image…` to permanently cover the masked pixels in the original file HoverShot keeps. This cannot be undone in HoverShot. Previously shared files, backups, Trash, copies, and notes are outside this operation. Until you replace the original, the file opened by `Show Original` can contain content hidden by an editable mask.
 
 ### Compare two shots
 
@@ -197,14 +191,15 @@ Imported text becomes a shot card.
 1. Open the menu
 2. Click `Record Area`
 3. Drag to choose a region
-4. Use menu bar controls while recording
+4. Choose whether the segment includes system audio or the microphone. Both are off by default.
+5. Use menu bar controls while recording
 
 ### Record Window
 
 1. Open the menu
 2. Click `Record Window`
 3. Choose a shareable window
-4. Click `Record`
+4. Click `Continue`, choose your audio sources, then click `Start Recording`
 
 ### Recording Controls
 
@@ -216,7 +211,7 @@ Available during recording:
 
 Note:
 - pause/resume currently works as segmented recording
-- resumed recording continues as a new part file in the same session
+- resumed recording continues as a new part file in the same session. Select audio again for each part. Both sources are off by default.
 
 ## Recordings Browser
 
